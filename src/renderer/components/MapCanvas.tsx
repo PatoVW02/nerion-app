@@ -4,6 +4,7 @@ import type { DiskEntry } from '../types'
 import { formatSize } from '../utils/format'
 import { mapLayout, MAP_GAP, share } from '../utils/storage-map'
 import { getVirtualWindow } from '../utils/virtual-list'
+import { MapScanActivity } from './ScanningLoader'
 import { MapItem, type MapActions } from './MapItems'
 
 interface MapProps {
@@ -13,13 +14,14 @@ interface MapProps {
   openSmaller: (start: number) => void
   back: () => void
   scanning: boolean
+  scannedCount: number
 }
 
 function countLabel(count: number) {
   return count.toLocaleString() + (count === 1 ? ' item' : ' items')
 }
 
-export function MapCanvas({ entries, actions, smaller, openSmaller, back, scanning }: MapProps) {
+export function MapCanvas({ entries, actions, smaller, openSmaller, back, scanning, scannedCount }: MapProps) {
   const ref = useRef<HTMLDivElement>(null)
   const more = useRef<HTMLButtonElement>(null)
   const up = useRef<HTMLButtonElement>(null)
@@ -79,6 +81,7 @@ export function MapCanvas({ entries, actions, smaller, openSmaller, back, scanni
           <span>{smaller ? entries.length.toLocaleString() + (entries.length === 1 ? ' smaller item' : ' smaller items') : countLabel(entries.length)}</span>
         </>}
       </div>
+      {scanning && <MapScanActivity scannedCount={scannedCount} />}
       {canZoom && <div className="map-detail">
         {detail > 0 ? <button type="button" className="map-reset" onClick={() => setDetail(0)}
           aria-label="Restore proportional sizes" title="Restore proportional sizes">

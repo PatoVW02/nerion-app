@@ -4,7 +4,7 @@ import { Search, X } from 'lucide-react'
 import type { ProtectionFor } from '../../shared/protection'
 import { ScanReportButton, type ScanReportProps } from './ScanReport'
 import { EmptyState } from './EmptyState'
-import { ScanningLoader } from './ScanningLoader'
+import { MapScanActivity, ScanningLoader } from './ScanningLoader'
 import { SelectionBar } from './SelectionBar'
 import { getVirtualWindow } from '../utils/virtual-list'
 import { MapCanvas } from './MapCanvas'
@@ -465,7 +465,8 @@ export function TreemapView({
       <div className="storage-map">
         {term && !hasEntries ? (
           <div className="scan-progress">
-            <p>{smaller ? 'No matches among the smaller items.' : 'No matches in this folder.'}</p>
+            {scanning && <MapScanActivity scannedCount={scannedCount} />}
+            <p>{scanning ? 'No matches yet.' : smaller ? 'No matches among the smaller items.' : 'No matches in this folder.'}</p>
             <button className="scan-link" onClick={() => setQuery('')}>Clear filter</button>
             {smaller && <button className="scan-link" onClick={backToMap}>Back to map</button>}
           </div>
@@ -473,7 +474,7 @@ export function TreemapView({
           scanning ? <ScanningLoader scannedCount={scannedCount} folderName={folderName} />
             : error ? <EmptyState type="error" error={error} /> : <EmptyState type="empty" />
         ) : <MapCanvas key={scanningPath} entries={visibleEntries} actions={actions}
-          scanning={scanning} smaller={!!smaller} openSmaller={openSmaller} back={backToMap} />}
+          scanning={scanning} scannedCount={scannedCount} smaller={!!smaller} openSmaller={openSmaller} back={backToMap} />}
       </div>
     </div>
   )

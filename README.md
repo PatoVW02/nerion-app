@@ -82,6 +82,10 @@ Notes:
 - **Start Quick Scan** checks the folders listed under **Edit folders**. Open
   **Overview** for the largest locations. Their sizes include files worth
   keeping. Available space on the home screen comes from the home drive.
+- During **Quick Scan** and **Deep Scan**, the blue line moves until the scan
+  stops. You can switch views and see how many items Nerion has checked. Map
+  sizes can still change while **Cancel scan** is visible. With Reduce Motion
+  on, the count and elapsed time still update.
 - **Review caches** (or **Review temporary files** on Windows) opens the
   Premium review for eligible items in your app cache or temporary folder.
   It skips incomplete candidates, flagged items, downloads, logs, Trash and
