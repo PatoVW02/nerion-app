@@ -1,667 +1,314 @@
-import { useState, useCallback, useEffect, useMemo, memo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { DiskEntry, type DeleteBatchResult } from '../types'
+import { AlertTriangle, Check, ChevronDown, ChevronRight, File, Folder, FolderOpen, HardDrive, Info, LoaderCircle, LockKeyhole, Trash2, X } from 'lucide-react'
+import type { DownloadFinding } from '../../shared/downloads'
+import type { CleanupPreview, DeleteBatchResult } from '../../shared/contracts'
+import type { DiskEntry } from '../types'
 import { formatSize } from '../utils/format'
-import { isCriticalPath, isContentOnlyProtectedRoot } from '../utils/criticalPaths'
-import { buildCleanableTree, TreeNode } from '../utils/buildTree'
-import { collapseOverlappingEntries } from '../utils/deletion-selection'
-import { HeaderFrame } from './HeaderFrame'
+import { normalizeUiPath } from '../utils/path'
+import { reviewGroups, reviewTotals, type ReviewRequest, type ReviewRow } from '../utils/cleanup-review'
+import { displayPath, plural } from './CleanupGroupControls'
+import './review.css'
 
-// ─── Animated checkmark ───────────────────────────────────────────────────────
-
-function AnimatedCheckmark() {
-  return (
-    <>
-      <style>{`
-        @keyframes check-pop {
-          0%   { transform: scale(0.4); opacity: 0; }
-          60%  { transform: scale(1.08); opacity: 1; }
-          100% { transform: scale(1);   opacity: 1; }
-        }
-        @keyframes circle-draw {
-          to { stroke-dashoffset: 0; }
-        }
-        @keyframes path-draw {
-          to { stroke-dashoffset: 0; }
-        }
-        .check-pop  { animation: check-pop  0.45s cubic-bezier(0.34,1.56,0.64,1) forwards; }
-        .check-circle { stroke-dasharray: 163; stroke-dashoffset: 163;
-                        animation: circle-draw 0.5s ease-out 0.1s forwards; }
-        .check-path   { stroke-dasharray: 44;  stroke-dashoffset: 44;
-                        animation: path-draw   0.35s ease-out 0.5s forwards; }
-      `}</style>
-      <div className="check-pop" style={{ opacity: 0 }}>
-        <svg width="80" height="80" viewBox="0 0 54 54" fill="none">
-          <circle className="check-circle" cx="27" cy="27" r="26"
-            stroke="#22c55e" strokeWidth="2" />
-          <path className="check-path" d="M15 27l9 9 16-17"
-            stroke="#22c55e" strokeWidth="2.5"
-            strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </div>
-    </>
-  )
-}
-
-// ─── Done view ────────────────────────────────────────────────────────────────
-
-function DoneView({ result, onDone }: { result: DeleteBatchResult; onDone: () => void }) {
-  const [visible, setVisible] = useState(false)
-  useEffect(() => { const t = setTimeout(() => setVisible(true), 120); return () => clearTimeout(t) }, [])
-  const reclaimedKB = Math.ceil(result.reclaimedBytes / 1024)
-  const movedKB = Math.ceil(result.movedToTrashBytes / 1024)
-  const headline = reclaimedKB > 0 && movedKB > 0
-    ? `${formatSize(reclaimedKB)} reclaimed · ${formatSize(movedKB)} moved`
-    : reclaimedKB > 0
-      ? `${formatSize(reclaimedKB)} reclaimed`
-      : movedKB > 0
-        ? `${formatSize(movedKB)} moved to Trash`
-        : 'Items already removed'
-  const detail = reclaimedKB > 0 && movedKB === 0
-    ? 'Disk space was reclaimed immediately'
-    : movedKB > 0
-      ? 'Trash must be emptied before that space is reclaimed'
-      : 'The selected paths no longer exist'
-
-  return (
-    <div className="flex-1 flex flex-col items-center justify-center gap-6 px-8">
-      <AnimatedCheckmark />
-      <div className={[
-        'text-center transition-all duration-500 ease-out',
-        visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
-      ].join(' ')}>
-        <p className="text-2xl font-semibold text-zinc-100 tabular-nums">
-          {headline}
-        </p>
-        <p className="text-sm text-zinc-500 mt-1.5">
-          {detail}
-        </p>
-      </div>
-      <button
-        onClick={onDone}
-        className={[
-          'px-8 py-2 rounded-lg bg-white/8 hover:bg-white/12 text-sm text-zinc-300',
-          'transition-all duration-500 ease-out delay-100',
-          visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
-        ].join(' ')}
-      >
-        Done
-      </button>
-    </div>
-  )
-}
-
-// ─── Tree helpers ─────────────────────────────────────────────────────────────
-
-/** Collect paths of all selectable (cleanable) leaf entries under a node. */
-function getSelectableDescendants(node: TreeNode): string[] {
-  const result: string[] = []
-  if (node.isCleanable && node.entry) result.push(node.path)
-  for (const child of node.children) result.push(...getSelectableDescendants(child))
-  return result
-}
-
-/** Returns true when every selectable item under this node is animating out or confirmed deleted. */
-function allNodeRemoving(node: TreeNode, removingOrConfirmed: Set<string>): boolean {
-  if (node.isCleanable && node.entry) return removingOrConfirmed.has(node.path)
-  if (node.children.length === 0) return false
-  return node.children.every(c => allNodeRemoving(c, removingOrConfirmed))
-}
-
-// ─── Tree item (recursive, mirrors SmartCleanPanel's TreeItem) ────────────────
-
-interface ReviewTreeItemProps {
-  node: TreeNode
-  depth: number
-  homeDir: string
-  selected: Set<string>
-  removingPaths: Set<string>
-  confirmedDeletedPaths: Set<string>
-  deleting: boolean
-  onToggle: (path: string) => void
-  /** Incremented to trigger a global expand (expanded=true) or collapse (expanded=false). */
-  expandKey: { seq: number; expanded: boolean }
-}
-
-const ReviewTreeItem = memo(function ReviewTreeItem({
-  node, depth, homeDir, selected, removingPaths, confirmedDeletedPaths, deleting, onToggle, expandKey,
-}: ReviewTreeItemProps) {
-  const [expanded, setExpanded] = useState(true)
-
-  const hasChildren = node.children.length > 0
-
-  // Respond to global expand / collapse — fires only when seq changes, then local state takes over
-  useEffect(() => {
-    if (!hasChildren) return
-    setExpanded(expandKey.expanded)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expandKey.seq])
-  const isDir = node.entry ? node.entry.isDir : true
-  const critical = isCriticalPath(node.path)
-  const contentOnlyProtectedRoot = critical && isDir && isContentOnlyProtectedRoot(node.path)
-
-  const selectableDescendants = useMemo(
-    () => (hasChildren ? getSelectableDescendants(node) : null),
-    // node identity is stable from buildCleanableTree memoisation
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [node],
-  )
-
-  // Protected folders can still be used as a fast "select contents" toggle,
-  // but the protected folder path itself must never be selected for deletion.
-  const protectedContentsTargets = useMemo(() => {
-    if (!critical || !isDir) return null
-    const all = getSelectableDescendants(node)
-    return all.filter(p => p !== node.path)
-  }, [critical, isDir, node])
-
-  const checkboxTargets = useMemo(() => {
-    // Protected folder row toggles only descendants (contents), not itself.
-    if (protectedContentsTargets && protectedContentsTargets.length > 0) return protectedContentsTargets
-    // If a protected home root appears as a leaf in review, selecting it is safe:
-    // main-process deletion expands it to children and keeps the root folder.
-    if (contentOnlyProtectedRoot && node.isCleanable && node.entry) return [node.path]
-    // Regular selectable leaf.
-    if (node.isCleanable && node.entry) return [node.path]
-    // Intermediate folder toggles all selectable descendants.
-    return selectableDescendants ?? []
-  }, [protectedContentsTargets, contentOnlyProtectedRoot, node, selectableDescendants])
-
-  const allTargetsSelected =
-    checkboxTargets.length > 0 && checkboxTargets.every(p => selected.has(p))
-  const someTargetsSelected =
-    checkboxTargets.some(p => selected.has(p))
-
-  const batchToggle = useCallback(() => {
-    if (checkboxTargets.length === 0) return
-    const allSelected = checkboxTargets.every(p => selected.has(p))
-    for (const p of checkboxTargets) {
-      if (allSelected ? selected.has(p) : !selected.has(p)) onToggle(p)
-    }
-  }, [checkboxTargets, selected, onToggle])
-
-  // Fade-out animation for leaf items being deleted
-  const removing = node.isCleanable && !!node.entry && removingPaths.has(node.path)
-  // Confirmed deleted: already gone — collapse instantly with no animation
-  const confirmed = node.isCleanable && !!node.entry && confirmedDeletedPaths.has(node.path)
-
-  // Hide entire subtree once all its selectable items are animating out or confirmed deleted
-  const removingOrConfirmed = useMemo(
-    () => new Set([...removingPaths, ...confirmedDeletedPaths]),
-    [removingPaths, confirmedDeletedPaths]
-  )
-  if (!node.isCleanable && node.children.length > 0 && allNodeRemoving(node, removingOrConfirmed)) {
-    return null
-  }
-
-  return (
-    <>
-      <div
-        className={[
-          'flex items-center gap-1.5 py-2 hover:bg-white/[0.04] transition-colors',
-          confirmed
-            ? 'hidden'
-            : removing
-            ? 'opacity-0 overflow-hidden max-h-0 py-0 pointer-events-none transition-all duration-300 ease-out'
-            : '',
-        ].filter(Boolean).join(' ')}
-        style={{ paddingLeft: 12 + depth * 16, paddingRight: 12 }}
-      >
-        {/* Expand/collapse chevron — invisible spacer for leaves */}
-        <button
-          onClick={() => hasChildren && setExpanded(v => !v)}
-          aria-label={hasChildren ? `${expanded ? 'Collapse' : 'Expand'} ${node.label}` : undefined}
-          aria-expanded={hasChildren ? expanded : undefined}
-          tabIndex={hasChildren ? 0 : -1}
-          className={[
-            'w-4 h-4 flex items-center justify-center shrink-0 rounded text-zinc-500 hover:text-zinc-300 transition-colors',
-            !hasChildren && 'invisible',
-          ].filter(Boolean).join(' ')}
-        >
-          <svg
-            className={['w-3 h-3 transition-transform', expanded ? 'rotate-90' : ''].join(' ')}
-            fill="currentColor" viewBox="0 0 20 20"
-          >
-            <path fillRule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clipRule="evenodd" />
-          </svg>
-        </button>
-
-        {/* Checkbox */}
-        {checkboxTargets.length > 0 ? (
-          // Selectable row (leaf, intermediate folder, or protected-folder contents selector)
-          <button
-            onClick={batchToggle}
-            disabled={deleting}
-            role="checkbox"
-            aria-checked={someTargetsSelected && !allTargetsSelected ? 'mixed' : allTargetsSelected}
-            aria-label={`${allTargetsSelected ? 'Deselect' : 'Select'} ${node.label}`}
-            className={[
-              'w-4 h-4 rounded border shrink-0 flex items-center justify-center transition-colors',
-              'disabled:cursor-not-allowed',
-              critical
-                ? allTargetsSelected
-                  ? 'bg-amber-600/90 border-amber-500'
-                  : someTargetsSelected
-                  ? 'bg-amber-900/60 border-amber-500'
-                  : 'border-amber-700/60 bg-transparent'
-                : allTargetsSelected
-                ? 'bg-blue-600 border-blue-600'
-                : someTargetsSelected
-                ? 'bg-blue-900/60 border-blue-500'
-                : 'border-zinc-600 bg-transparent',
-            ].join(' ')}
-          >
-            {allTargetsSelected && (
-              <svg className="w-2.5 h-2.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-              </svg>
-            )}
-            {!allTargetsSelected && someTargetsSelected && (
-              <svg className="w-2.5 h-2.5 text-blue-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 12h14" />
-              </svg>
-            )}
-          </button>
-        ) : (
-          <div className="w-4 h-4 shrink-0" />
-        )}
-
-        {/* Folder / file icon — dimmed for intermediate nodes */}
-        {isDir
-          ? <svg
-              className={['w-3.5 h-3.5 shrink-0', node.isCleanable ? 'text-blue-400' : 'text-zinc-600'].join(' ')}
-              fill="currentColor" viewBox="0 0 20 20"
-            >
-              <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" />
-            </svg>
-          : <svg
-              className={['w-3.5 h-3.5 shrink-0', node.isCleanable ? 'text-zinc-300' : 'text-zinc-600'].join(' ')}
-              fill="currentColor" viewBox="0 0 20 20"
-            >
-              <path fillRule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4z" clipRule="evenodd" />
-            </svg>
-        }
-
-        {/* Label + size */}
-        <button
-          onClick={() => {
-            if (checkboxTargets.length === 0) return
-            batchToggle()
-          }}
-          className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left min-w-0"
-        >
-          <span className={[
-            'text-xs truncate leading-snug',
-            critical
-              ? 'text-zinc-500'
-              : node.isCleanable
-              ? 'text-zinc-200 font-medium'
-              : 'text-zinc-500',
-          ].join(' ')}>
-            {node.label}
-          </span>
-          {node.totalKB > 0 && (
-            <span className="text-[10px] text-zinc-600 tabular-nums shrink-0">
-              {formatSize(node.totalKB)}
-            </span>
-          )}
-        </button>
-
-        {/* Protected badge */}
-        {critical && (
-          <span className="text-[10px] text-amber-500 shrink-0 border border-amber-500/30 rounded px-1.5 py-0.5">
-            Protected
-          </span>
-        )}
-      </div>
-
-      {/* Recurse into children */}
-      {expanded && hasChildren && node.children.map(child => (
-        <ReviewTreeItem
-          key={child.path}
-          node={child}
-          depth={depth + 1}
-          homeDir={homeDir}
-          selected={selected}
-          removingPaths={removingPaths}
-          confirmedDeletedPaths={confirmedDeletedPaths}
-          deleting={deleting}
-          onToggle={onToggle}
-          expandKey={expandKey}
-        />
-      ))}
-    </>
-  )
-})
-
-// ─── Main component ───────────────────────────────────────────────────────────
+type Tree = ReadonlyMap<string, readonly DiskEntry[]>
+type Group = ReturnType<typeof reviewGroups>[number]
+type Preview = { groups: Group[]; mode: boolean }
 
 interface ReviewPanelProps {
-  entries: DiskEntry[]
+  request: ReviewRequest
+  tree: Tree
+  homeDir: string | null
+  partial: boolean
   isPremium: boolean
   deleteImmediately: boolean
   remainingQuota: number
-  /** Paths confirmed actually deleted so far — used to update the tree live during deletion. */
-  confirmedDeletedPaths: Set<string>
-  onConfirm: (paths: string[], totalKB: number) => Promise<DeleteBatchResult>
+  onConfirm: (paths: string[], reviewedMode: boolean, checks: DownloadFinding[]) => Promise<DeleteBatchResult>
   onCancel: () => void
   onDone: () => void
   onUpgradeClick: () => void
 }
 
-export function ReviewPanel({ entries, isPremium, deleteImmediately, remainingQuota, confirmedDeletedPaths, onConfirm, onCancel, onDone, onUpgradeClick }: ReviewPanelProps) {
-  const selectableInReview = entries.filter(
-    (e) => !isCriticalPath(e.path) || isContentOnlyProtectedRoot(e.path),
-  )
+const size = (bytes: number) => bytes ? formatSize(Math.ceil(bytes / 1024)) : '0 KB'
+const actions = { trash: 'Move to Trash', permanent: 'Delete permanently', unavailable: 'Skip' }
+const source = { overview: 'Scan overview', smart: 'Smart Clean', files: 'File selection', background: 'Background scan' }
 
-  const [selected, setSelected] = useState<Set<string>>(
-    () => new Set(selectableInReview.map(e => e.path)),
-  )
-  const [phase, setPhase] = useState<'review' | 'deleting' | 'done'>('review')
-  const [removingPaths, setRemovingPaths] = useState<Set<string>>(new Set())
-  const [deleteResult, setDeleteResult] = useState<DeleteBatchResult | null>(null)
-  const [mounted, setMounted] = useState(false)
-  const [homeDir, setHomeDir] = useState('')
-  const [expandKey, setExpandKey] = useState({ seq: 0, expanded: true })
-  const [error, setError] = useState<string | null>(null)
-  const [activeDeleteCount, setActiveDeleteCount] = useState(0)
+function Box({ label, checked, partial, disabled, onChange }: {
+  label: string; checked: boolean; partial?: boolean; disabled?: boolean; onChange: () => void
+}) {
+  return <input type="checkbox" ref={el => { if (el) el.indeterminate = !!partial }}
+    aria-label={label} checked={checked} disabled={disabled} onChange={onChange} />
+}
 
-  useEffect(() => { requestAnimationFrame(() => setMounted(true)) }, [])
-  useEffect(() => { window.electronAPI.getHomeDir().then(setHomeDir) }, [])
+function FileRow({ row, tree, checked, covered, toggle, amount }: {
+  amount: number; row: ReviewRow; tree: Tree; checked: boolean; covered: boolean; toggle: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [unavailable, setUnavailable] = useState(false)
+  const { entry, path, problem, contentsOnly } = row
+  const Icon = entry.isDir ? Folder : File
+  const children = open && entry.isDir && !row.link ? tree.get(normalizeUiPath(path)) : null
+  const label = problem || (covered ? 'Included with the selected parent' : contentsOnly ? 'All contents · folder stays'
+    : row.link ? 'Link only · target stays' : entry.isDir ? 'Entire folder' : 'File')
+  return <div className="review-item" data-checked={checked}>
+    <div className="review-line">
+      <Box label={'Select ' + path} checked={checked} disabled={!!problem || covered} onChange={toggle} />
+      <button className="review-toggle" type="button" aria-expanded={open} title={path} onClick={() => setOpen(!open)}>
+        <Icon size={15} />
+        <span className="review-name"><strong>{row.displayName ? row.displayName + ' · ' + entry.name.slice(0, 6) : entry.name || path}</strong>
+          <small className={contentsOnly || problem ? 'review-warning' : ''}>{label}</small>
+        </span>
+        {!problem && !covered && <span className="review-amount">{row.fallback ? '≈ ' : ''}{size(amount)}</span>}
+        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      </button>
+    </div>
+    {open && <div className="review-detail">
+      <div><code>{displayPath(path)}</code>
+        <button type="button" className="icon-action" title="Show in folder" aria-label={'Reveal ' + path}
+          onClick={() => window.electronAPI.revealInFileManager(path).catch(() => setUnavailable(true))}>
+          <FolderOpen size={15} />
+        </button>
+      </div>
+      {unavailable && <p role="status">Couldn’t reveal this location.</p>}
+      {contentsOnly && <p className="review-warning">This includes everything in the folder when you confirm.</p>}
+      {row.detail && <p>{row.detail}</p>}
+      {row.shared && <p>Other names point to this same file. It only frees space when you remove them all.</p>}
+      {row.fallback && <p>Nerion couldn’t check the whole folder again. This size comes from the last scan.</p>}
+      {!!children?.length && <p>Scanned contents · {children.slice(0, 4).map(e => e.name).join(', ')}
+        {children.length > 4 && ' and ' + (children.length - 4).toLocaleString() + ' more'}</p>}
+    </div>}
+  </div>
+}
+
+function GroupRows({ group, tree, selected, covered, amounts, change, initial }: {
+  amounts: ReadonlyMap<string, number>
+  group: Group; tree: Tree; selected: Set<string>; covered: Set<string>; initial: boolean
+  change: (rows: ReviewRow[], value: boolean) => void
+}) {
+  const [open, setOpen] = useState(initial)
+  const [limit, setLimit] = useState(10)
+  const rows = group.rows
+  const allowed = rows.filter(r => !r.problem && !covered.has(r.path))
+  const chosen = allowed.filter(r => selected.has(r.path))
+  const count = chosen.length
+  const all = allowed.length > 0 && count === allowed.length
+  const off = group.disposition === 'unavailable'
+  const sample = off ? rows : chosen
+  return <section className="review-group" data-disposition={group.disposition}>
+    <div className="review-line">
+      {off ? <LockKeyhole size={15} /> : <Box label={'Select group ' + group.title} disabled={!allowed.length}
+        checked={all} partial={!all && count > 0} onChange={() => change(all ? rows : allowed, !all)} />}
+      <button className="review-toggle" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="review-name"><strong>{group.title}</strong>
+          <small>{off ? plural(rows.length, 'item') : count + ' of ' + rows.length + ' selected'}
+            {!off && <span> · {actions[group.disposition]}</span>}
+          </small>
+        </span>
+        {!off && count > 0 && <span className="review-amount">{chosen.some(r => r.fallback) && '≈ '}
+          {size(chosen.reduce((sum, row) => sum + (amounts.get(row.path) ?? 0), 0))}</span>}
+        {!off && !count && allowed.length > 0 && !allowed.some(row => row.shared?.length) &&
+          <span className="review-amount">{allowed.some(r => r.fallback) && '≈ '}
+            {size(allowed.reduce((sum, row) => sum + row.bytes, 0))} in group</span>}
+        {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+      </button>
+    </div>
+    <p className="review-why">{group.why}</p>
+    {!open && sample.length > 0 && <div className="review-sample">
+      <span>{sample.slice(0, 3).map(r => r.entry.name).join(', ')}</span>
+      {sample.length > 3 && <span>+{(sample.length - 3).toLocaleString()} more</span>}
+    </div>}
+    {open && <div className="review-list">
+      {rows.slice(0, limit).map(row => <FileRow key={row.path} row={row} tree={tree} amount={amounts.get(row.path) ?? row.bytes}
+        checked={!row.problem && (covered.has(row.path) || selected.has(row.path))} covered={covered.has(row.path)}
+        toggle={() => change([row], !selected.has(row.path))} />)}
+      {limit < rows.length && <button type="button" className="review-link" onClick={() => setLimit(n => n + 25)}>
+        Show {Math.min(25, rows.length - limit)} more · {rows.length - limit} left
+      </button>}
+    </div>}
+  </section>
+}
+
+function Receipt({ result, done, retry }: { result: DeleteBatchResult; done: () => void; retry: (paths: string[]) => void }) {
+  const issues = result.items.filter(item => item.status === 'failed' || item.status === 'protected' || item.status === 'skipped')
+  const failed = issues.filter(i => i.status === 'failed').map(i => i.requestedPath)
+  const missing = result.items.filter(i => i.status === 'already-missing').length
+  const moved = result.items.some(i => i.operations.some(o => o.status === 'moved-to-trash'))
+  const removed = result.items.some(i => i.operations.some(o => o.status === 'permanently-removed'))
+  const partial = !!issues.length || !!result.error
+  const Icon = partial ? AlertTriangle : Check
+  return <div className="review-receipt scrollbar-dark" role="status">
+    <Icon size={30} className={partial ? 'review-warning' : 'review-good'} />
+    <h2 id="review-deletion-title">{partial ? 'Some items were skipped' : moved || removed ? 'Cleanup complete' : 'No items removed'}</h2>
+    {removed && <p>Estimated space recovered · <strong>{size(result.reclaimedBytes)}</strong></p>}
+    {moved && <p><strong>{size(result.movedToTrashBytes)}</strong> moved to Trash. Empty Trash to free up that space.</p>}
+    {missing > 0 && <p>Already missing · {plural(missing, 'item')}</p>}
+    {partial && <details><summary>See what happened</summary>
+      {issues.length ? issues.map(i => <p key={i.requestedPath}>{displayPath(i.requestedPath)} · {i.error || i.status}</p>) : result.error}
+    </details>}
+    {result.error?.toLowerCase().includes('permission') && <button className="review-link" onClick={async () => {
+      const url = (await window.electronAPI.getPlatformInfo()).fullDiskAccessSettingsUrl
+      if (url) await window.electronAPI.openExternal(url)
+    }}>Open file access settings</button>}
+    {!!failed.length && <button className="review-link" onClick={() => retry(failed)}>Review failed items</button>}
+    <button className="review-commit" onClick={done}>Done</button>
+  </div>
+}
+
+export function ReviewPanel({ request, tree, homeDir, partial, isPremium, remainingQuota, deleteImmediately,
+  onConfirm, onCancel, onDone, onUpgradeClick }: ReviewPanelProps) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [batch, setBatch] = useState(request)
+  const [preview, setPreview] = useState<Preview>()
+  const [error, setError] = useState('')
+  const [selected, setSelected] = useState(new Set<string>())
+  const [acknowledged, setAcknowledged] = useState(false)
+  const [result, setResult] = useState<DeleteBatchResult>()
+  const [running, setRunning] = useState(false)
+  const [progress, setProgress] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const sending = useRef(false)
+
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && phase === 'review') onCancel()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onCancel, phase])
-
-  // All entries are selectable in ReviewPanel — pass them all as selectablePaths so
-  // buildCleanableTree marks each one as isCleanable regardless of file-type heuristics.
-  const selectablePaths = useMemo(
-    () => new Set(entries.map(e => e.path)),
-    [entries],
-  )
-
-  // Full recursive directory tree, identical structure to SmartCleanPanel's tree.
-  const treeNodes = useMemo(() => {
-    if (!homeDir) return []
-    return buildCleanableTree(entries, homeDir, selectablePaths)
-  }, [entries, homeDir, selectablePaths])
-
-  const toggle = useCallback((path: string) => {
-    setSelected(prev => {
-      const next = new Set(prev)
-      next.has(path) ? next.delete(path) : next.add(path)
-      return next
-    })
+    const element = dialog.current!
+    element.showModal()
+    return () => element.close()
   }, [])
 
-  const hasCriticalEntries = entries.some(e => isCriticalPath(e.path))
-  const allChecked = selectableInReview.length > 0 && selectableInReview.every(e => selected.has(e.path))
-  const someChecked = selectableInReview.some(e => selected.has(e.path))
-
-  const toggleAll = useCallback(() => {
-    setSelected(allChecked
-      ? new Set()
-      : new Set(selectableInReview.map(e => e.path)),
-    )
-  }, [allChecked, selectableInReview])
-
-  const selectedEntries = entries.filter(e => selected.has(e.path))
-  // Deduplicate sizes: if both a parent folder and a child are selected,
-  // the parent's sizeKB already includes the child — only count the parent.
-  const selectedEntriesDeduped = collapseOverlappingEntries(selectedEntries)
-  const totalSelectedKB = selectedEntriesDeduped.reduce((s, e) => s + e.sizeKB, 0)
-  const selectedTopLevelCount = selectedEntriesDeduped.length
-  const exceedsRemainingQuota = !isPremium && selectedTopLevelCount > remainingQuota
-  const freeTierOverLimitMessage = exceedsRemainingQuota
-    ? `You have ${remainingQuota} ${remainingQuota === 1 ? 'delete' : 'deletes'} remaining this month. Deselect ${selectedTopLevelCount - remainingQuota} top-level item${selectedTopLevelCount - remainingQuota === 1 ? '' : 's'} to continue, or upgrade for unlimited deletes.`
-    : null
-
-  const handleConfirm = useCallback(async () => {
-    if (phase !== 'review' || selectedEntries.length === 0) return
-    
-    // If free-tier user is over limit, open upgrade modal instead
-    if (freeTierOverLimitMessage) {
-      onUpgradeClick()
-      return
+  useEffect(() => {
+    let active = true
+    setError('')
+    setPreview(undefined)
+    setAcknowledged(false)
+    const prepare = async () => {
+      const check: CleanupPreview = await window.electronAPI.previewCleanup(batch.entries.map(e => e.path), batch.checks ?? [])
+      if (!active) return
+      const groups = reviewGroups(batch, check, homeDir)
+      setSelected(new Set<string>(batch.startUnchecked ? [] : groups.flatMap(g => g.disposition === 'unavailable' ? [] : g.rows.map(i => i.path))))
+      setPreview({ groups, mode: check.deleteImmediately })
     }
-    
-    const toDelete = [...selectedEntries]
-    setError(null)
-    setDeleteResult(null)
-    setActiveDeleteCount(selectedTopLevelCount)
-    setPhase('deleting')
+    prepare().catch(() => { if (active) setError('Nerion couldn’t check your choices. No files were changed.') })
+    return () => { active = false }
+  }, [batch, homeDir, attempt])
 
-    // Stagger items out: cap total animation at 700 ms
-    const stagger = Math.min(55, 700 / Math.max(toDelete.length, 1))
-    const animationTimers: number[] = []
-    toDelete.forEach((entry, i) => {
-      const timer = window.setTimeout(() => {
-        setRemovingPaths(prev => new Set([...prev, entry.path]))
-      }, i * stagger)
-      animationTimers.push(timer)
+  const rows = useMemo(() => preview?.groups.flatMap(g => g.rows) ?? [], [preview])
+  const available = useMemo(() => rows.filter(r => r.disposition !== 'unavailable'), [rows])
+  const totals = useMemo(() => reviewTotals(rows, selected), [rows, selected])
+  const { now, later, permanent, trash, targets, covered } = totals
+  const all = available.every(r => selected.has(r.path) || covered.has(r.path))
+  const overQuota = !isPremium && targets.length > remainingQuota
+  const change = (items: ReviewRow[], on: boolean) => {
+    setAcknowledged(false)
+    setSelected(old => {
+      const next = new Set(old)
+      for (const item of items) {
+        if (on) next.add(item.path)
+        else next.delete(item.path)
+      }
+      return next
     })
-
-    // Run deletion in parallel with animation
-    let result: DeleteBatchResult
+  }
+  const confirm = async () => {
+    if (overQuota) return onUpgradeClick()
+    if (!preview || !targets.length || sending.current || (permanent && !acknowledged)) return
+    sending.current = true
+    setRunning(true)
+    setError('')
+    setProgress('')
+    const stop = window.electronAPI.onTrashProgress(p => setProgress(displayPath(p.path)))
     try {
-      result = await onConfirm(
-        toDelete.map(e => e.path),
-        totalSelectedKB,
-      )
-    } catch (cause) {
-      animationTimers.forEach((timer) => window.clearTimeout(timer))
-      setRemovingPaths(new Set())
-      setActiveDeleteCount(0)
-      setPhase('review')
-      setError(cause instanceof Error ? cause.message : 'The deletion request could not be completed.')
-      return
+      const receipt = await onConfirm(targets.map(t => t.path), preview.mode, batch.checks ?? [])
+      setResult(receipt)
+    } catch {
+      setError('Couldn’t finish cleanup. Close this review and check your selection again.')
+      setAcknowledged(false)
+    } finally {
+      stop()
+      sending.current = false
+      setRunning(false)
     }
-    setDeleteResult(result)
-
-    if (result.error) {
-      animationTimers.forEach((timer) => window.clearTimeout(timer))
-      setRemovingPaths(new Set())
-      const failedPaths = new Set(result.items
-        .filter((item) => item.status === 'failed' || item.status === 'protected')
-        .map((item) => item.requestedPath))
-      setSelected(failedPaths)
-      setActiveDeleteCount(0)
-      setPhase('review')
-      setError(result.error)
-      return
-    }
-
-    // Show done state after last animation finishes
-    setTimeout(() => setPhase('done'), toDelete.length * stagger + 380)
-  }, [phase, selectedEntries, selectedTopLevelCount, totalSelectedKB, freeTierOverLimitMessage, onConfirm, onUpgradeClick])
-
-  return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="review-deletion-title"
-      className={[
-        'glass-overlay fixed inset-0 z-50 flex flex-col',
-        'transition-opacity duration-200 ease-out',
-        mounted ? 'opacity-100' : 'opacity-0',
-      ].join(' ')}
-      style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-    >
-      {phase === 'done' ? (
-        <>
-          {/* Shared header shell keeps spacing/separator consistent with the app layout. */}
-          <HeaderFrame>
-            <span className="opacity-0 select-none">Review</span>
-          </HeaderFrame>
-          {deleteResult && <DoneView result={deleteResult} onDone={onDone} />}
-        </>
-      ) : (
-        <>
-          <HeaderFrame>
-            <button
-              onClick={onCancel}
-              disabled={phase === 'deleting'}
-              aria-label="Back from deletion review"
-              autoFocus
-              style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-              className="w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-zinc-500 hover:text-zinc-200 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-              </svg>
-            </button>
-            <h2 id="review-deletion-title" className="text-zinc-500 text-xs font-medium tracking-widest uppercase select-none">
-              Review Deletion
-            </h2>
-            <span className="ml-auto text-xs text-zinc-600 w-16 text-right tabular-nums">
-              {selectedEntries.length} of {entries.length}
-            </span>
-          </HeaderFrame>
-
-          {/* Summary strip */}
-          <div className="shrink-0 flex items-center justify-between px-6 py-2.5 bg-red-950/20 border-b border-red-900/20">
-            <span className="text-xs text-red-400">
-              {selectedEntries.length === 0
-                ? 'Nothing selected'
-                : `${selectedEntries.length} ${selectedEntries.length === 1 ? 'item' : 'items'} will be ${deleteImmediately ? 'deleted permanently' : 'moved to Trash'}`}
-            </span>
-            {selectedEntries.length > 0 && (
-              <span className="text-xs font-medium text-red-300 tabular-nums">
-                {formatSize(totalSelectedKB)}
-              </span>
-            )}
+  }
+  const dismiss = () => {
+    if (!running) (result || batch !== request ? onDone : onCancel)()
+  }
+  const retry = (paths: string[]) => {
+    const failed = new Set(paths)
+    setBatch({ ...batch, entries: batch.entries.filter(e => failed.has(e.path)) })
+    setPreview(undefined)
+    setResult(undefined)
+  }
+  const label = permanent ? trash ? <>Move {trash} to Trash<br />Delete {permanent} permanently</> : 'Delete permanently' : 'Move to Trash'
+  return createPortal(<dialog ref={dialog} className="review-window" aria-labelledby="review-deletion-title"
+    onCancel={e => { e.preventDefault(); dismiss() }}>
+    {result ? <Receipt result={result} done={onDone} retry={retry} /> : <>
+      <header className="review-heading">
+        <h2 id="review-deletion-title">Review cleanup</h2>
+        <span>{source[batch.source]}</span>
+        <button type="button" className="icon-action" aria-label="Close review" disabled={running} onClick={dismiss}><X size={18} /></button>
+      </header>
+      {running ? <div className="review-receipt" role="status">
+        <LoaderCircle size={24} className="animate-spin" />
+        <h3>Cleaning {plural(targets.length, 'item')}…</h3><p>{progress}</p>
+      </div> : !preview ? <div className="review-receipt" role="status">
+        {error ? <><p>{error}</p><button type="button" className="review-link" onClick={() => setAttempt(n => n + 1)}>Try again</button></>
+          : <><LoaderCircle size={22} className="animate-spin" />Checking sizes and access…</>}
+      </div> : <div className="review-columns">
+        <div className="review-files">
+          <div className="review-toolbar">
+            <strong>{targets.length.toLocaleString()} selected{targets.length > 0 && ' · ' + size(now + later) + ' total'}</strong>
+            {available.length > 0 && <button type="button" className="review-link" onClick={() => change(available, !all)}>
+              {all ? 'Deselect all' : 'Select all'}
+            </button>}
           </div>
-
-          {hasCriticalEntries && (
-            <div className="shrink-0 px-6 py-2 border-b border-amber-900/20 bg-amber-950/10">
-              <p className="text-[11px] text-amber-400 leading-relaxed">
-                Protected folders are cleaned by removing their contents only; the folder itself is kept.
-              </p>
+          <div className="review-groups scrollbar-dark">
+            {!rows.length && <p>There are no items to review.</p>}
+            {preview.groups.map((group, index) => <GroupRows key={group.id} group={group} tree={tree}
+              initial={preview.groups.length === 1 || rows.length <= 3 || (index === 0 && group.rows.length <= 3)}
+              amounts={totals.amounts} selected={selected} covered={covered} change={change} />)}
+          </div>
+        </div>
+        <aside className="review-summary" aria-label="Space and confirmation">
+          <div className="review-breakdown scrollbar-dark">
+            <h3><HardDrive size={16} /> Estimated recovery</h3>
+            <div aria-live="polite" aria-atomic="true">
+              {trash > 0 && !permanent ? <>
+                <div className="review-now"><strong>{size(later)}</strong><br />after emptying Trash</div>
+                <div className="review-later">{size(0)} freed immediately</div>
+              </> : <>
+                <div className="review-now"><strong>{size(now)}</strong> freed immediately</div>
+                {trash > 0 && <div className="review-later"><strong>+ {size(later)}</strong> after emptying Trash</div>}
+              </>}
             </div>
-          )}
-
-          {/* Select-all + expand/collapse toolbar */}
-          <div className="shrink-0 flex items-center gap-3 px-6 py-2.5 border-b border-white/5">
-            {selectableInReview.length > 1 && (
-              <>
-                <button
-                  onClick={toggleAll}
-                  disabled={phase === 'deleting'}
-                  role="checkbox"
-                  aria-checked={someChecked && !allChecked ? 'mixed' : allChecked}
-                  aria-label={allChecked ? 'Deselect all deletion items' : 'Select all deletion items'}
-                  className={[
-                    'w-4 h-4 rounded border shrink-0 flex items-center justify-center transition-colors',
-                    'disabled:cursor-not-allowed',
-                    allChecked
-                      ? 'bg-blue-600 border-blue-600'
-                      : someChecked
-                      ? 'bg-blue-900/60 border-blue-500'
-                      : 'border-zinc-600 bg-transparent',
-                  ].join(' ')}
-                >
-                  {allChecked && (
-                    <svg className="w-2.5 h-2.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-                    </svg>
-                  )}
-                  {!allChecked && someChecked && (
-                    <svg className="w-2.5 h-2.5 text-blue-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 12h14" />
-                    </svg>
-                  )}
-                </button>
-                <span className="text-xs text-zinc-500 select-none">
-                  {allChecked ? 'Deselect all' : 'Select all'}
-                </span>
-              </>
-            )}
-            <button
-              onClick={() => setExpandKey(prev => ({ seq: prev.seq + 1, expanded: !prev.expanded }))}
-              className="ml-auto text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors select-none"
-            >
-              {expandKey.expanded ? 'Collapse all' : 'Expand all'}
-            </button>
-          </div>
-
-          {/* Recursive directory tree */}
-          <div className="scrollbar-dark flex-1 overflow-y-auto min-h-0">
-            {treeNodes.map(node => (
-              <ReviewTreeItem
-                key={node.path}
-                node={node}
-                depth={0}
-                homeDir={homeDir}
-                selected={selected}
-                removingPaths={removingPaths}
-                confirmedDeletedPaths={confirmedDeletedPaths}
-                deleting={phase === 'deleting'}
-                onToggle={toggle}
-                expandKey={expandKey}
-              />
-            ))}
-          </div>
-
-          {/* Footer */}
-          <div className="shrink-0 border-t border-white/5 px-6 py-4 flex gap-3">
-            <button
-              onClick={onCancel}
-              disabled={phase === 'deleting'}
-              className="px-5 py-2 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed text-xs text-zinc-300 transition-colors"
-            >
-              Cancel
-            </button>
-            <div className="flex-1 flex flex-col items-end gap-2">
-              {freeTierOverLimitMessage && (
-                <p className="w-full text-right text-[11px] text-amber-400 leading-relaxed">
-                  {freeTierOverLimitMessage}
-                </p>
-              )}
-              {error && (
-                <p className="w-full text-right text-[11px] text-amber-400 leading-relaxed">
-                  {error}
-                  {error.toLowerCase().includes('permission') && (
-                    <> - grant <button
-                      onClick={async () => {
-                        const platformInfo = await window.electronAPI.getPlatformInfo()
-                        if (platformInfo.fullDiskAccessSettingsUrl) {
-                          window.electronAPI.openExternal(platformInfo.fullDiskAccessSettingsUrl)
-                        }
-                      }}
-                      className="underline underline-offset-2 hover:text-amber-300"
-                    >file access settings</button> in system settings</>
-                  )}
-                </p>
-              )}
-              <button
-                onClick={handleConfirm}
-                disabled={selectedEntries.length === 0 || phase === 'deleting'}
-                className="w-full py-2 rounded-lg bg-red-600/80 hover:bg-red-600 disabled:opacity-30 disabled:cursor-not-allowed text-xs text-white font-medium transition-colors flex items-center justify-center gap-2"
-              >
-                {phase === 'deleting' ? (() => {
-                  return (
-                    <>
-                      <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                      </svg>
-                      {deleteImmediately
-                        ? `Deleting ${activeDeleteCount} top-level ${activeDeleteCount === 1 ? 'item' : 'items'}…`
-                        : `Moving ${activeDeleteCount} top-level ${activeDeleteCount === 1 ? 'item' : 'items'} to Trash…`}
-                    </>
-                  )
-                })() : (
-                  `${deleteImmediately ? 'Delete' : 'Move'} ${selectedEntries.length} ${selectedEntries.length === 1 ? 'item' : 'items'} ${deleteImmediately ? 'permanently' : 'to Trash'} · ${formatSize(totalSelectedKB)}`
-                )}
-              </button>
+            <div className="review-actions">
+              {trash > 0 && <div><Trash2 size={15} />To Trash <strong>{plural(trash, 'item')}</strong></div>}
+              {permanent > 0 && <div className="review-danger"><AlertTriangle size={15} />Permanent <strong>{plural(permanent, 'item')}</strong></div>}
+              {!targets.length && <p>Choose items to see what you can recover.</p>}
             </div>
+            {permanent > 0 && <p className="review-warning">{preview.mode
+              ? 'Your settings skip Trash.' : 'Items already in Trash will be deleted permanently.'}</p>}
+            {preview.mode !== deleteImmediately && <p>Using the latest saved cleanup setting.</p>}
+            {partial && <p className="review-warning">Some files couldn’t be checked. Sizes may be incomplete.</p>}
+            {targets.some(r => r.contentsOnly) && <p className="review-warning">Nerion will empty the marked folders and keep the folders themselves.</p>}
+            {targets.some(r => r.fallback) && <p>≈ marks a size from the last scan.</p>}
+            {!!targets.length && <details className="review-math">
+              <summary><Info size={14} />How this is estimated</summary>
+              <p>Nerion counts each folder once and uses the last scan for large folders. Shared files, saved copies and recent changes can affect how much space you get back.</p>
+              {!!covered.size && <p>{plural(covered.size, 'item')} already counted in a selected folder.</p>}
+              {targets.some(r => r.shared) && <p>A file with several names counts once. You only get the space back after removing every name, including any in the Trash.</p>}
+            </details>}
           </div>
-        </>
-      )}
-    </div>,
-    document.body,
-  )
+          <footer className="review-footer">
+            {error && <p className="review-danger" role="alert">{error}</p>}
+            {overQuota ? <p className="review-warning">You have {Math.max(0, remainingQuota)} free removals left this month. Deselect {targets.length - Math.max(0, remainingQuota)} or upgrade.</p>
+              : permanent > 0 && <label className="review-ack">
+                <input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} />
+                <span>I understand that permanent deletion can’t be undone.</span>
+              </label>}
+            <button type="button" className="review-commit" data-danger={permanent > 0 && !overQuota}
+              disabled={!targets.length || (!overQuota && (!!error || (permanent > 0 && !acknowledged)))}
+              onClick={confirm}>{overQuota ? 'View Premium' : label}</button>
+            <button type="button" className="review-cancel" onClick={dismiss}>Cancel</button>
+          </footer>
+        </aside>
+      </div>}
+    </>}
+  </dialog>, document.body)
 }

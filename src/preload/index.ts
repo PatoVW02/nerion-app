@@ -1,23 +1,18 @@
+import type { DownloadFinding, DownloadReport } from '../shared/downloads'
+import type { CacheReferences } from '../shared/cache-references'
+import type { CacheActivity, CacheActivityRequest } from '../shared/cache-activity'
+import type { AnalysisRequest, AnalysisResult } from '../shared/analysis'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { UpdaterStatusEvent } from '../main/updater'
-import type { PlatformInfo } from '../renderer/types'
-import type { AiCapabilities, BackgroundScanRunOutcome, DeleteBatchResult, DeleteItemStatus, LeftoverScanResult, LicenseSnapshot, PlatformAppearance, ScanEventV1 } from '../shared/contracts'
+import type { DriveSpace, PlatformInfo } from '../renderer/types'
+import type { BackgroundScanRunOutcome, DeleteBatchResult, DeleteItemStatus, LeftoverScanResult, LicenseSnapshot, PlatformAppearance, ScanBatch } from '../shared/contracts'
 
 // Single persistent listeners — callbacks are swapped, never re-registered.
-const ollamaCallbacks: {
-  model: ((model: string) => void) | null
-  token: ((token: string) => void) | null
-  done:  ((error: string | null) => void) | null
-} = { model: null, token: null, done: null }
-
 const updaterStatusCallbacks = new Set<(event: UpdaterStatusEvent) => void>()
 const openSettingsTabCallbacks = new Set<(tab: 'general' | 'background' | 'ai' | 'scanning') => void>()
 const licenseCallbacks = new Set<(snapshot: LicenseSnapshot) => void>()
 const appearanceCallbacks = new Set<(appearance: PlatformAppearance) => void>()
 
-ipcRenderer.on('ollama-model', (_e, model)  => ollamaCallbacks.model?.(model))
-ipcRenderer.on('ollama-token', (_e, token)  => ollamaCallbacks.token?.(token))
-ipcRenderer.on('ollama-done',  (_e, error)  => ollamaCallbacks.done?.(error))
 ipcRenderer.on('updater-status', (_e, event) => {
   const payload = event as UpdaterStatusEvent
   updaterStatusCallbacks.forEach((cb) => cb(payload))
@@ -41,20 +36,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return scanId
   },
   cancelScan: () => ipcRenderer.send('scan-cancel'),
-  onScanEvent: (cb: (event: ScanEventV1) => void) => {
-    const singleHandler = (_event: Electron.IpcRendererEvent, event: ScanEventV1) => cb(event)
-    const batchHandler = (_event: Electron.IpcRendererEvent, events: ScanEventV1[]) => {
-      for (const event of events) cb(event)
-    }
-    ipcRenderer.on('scan-event', singleHandler)
+  onScanBatch: (cb: (batch: ScanBatch) => void) => {
+    const batchHandler = (_event: Electron.IpcRendererEvent, batch: ScanBatch) => cb(batch)
     ipcRenderer.on('scan-events', batchHandler)
-    return () => {
-      ipcRenderer.off('scan-event', singleHandler)
-      ipcRenderer.off('scan-events', batchHandler)
-    }
+    return () => { ipcRenderer.off('scan-events', batchHandler) }
   },
   removeScanListeners: () => {
-    ipcRenderer.removeAllListeners('scan-event')
     ipcRenderer.removeAllListeners('scan-events')
   },
 
@@ -62,35 +49,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openDirectory: () => ipcRenderer.invoke('open-directory'),
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
   revealInFileManager: (path: string) => ipcRenderer.invoke('reveal-in-file-manager', path),
-  trashEntries: (paths: string[]) => ipcRenderer.invoke('trash-entries', paths) as Promise<DeleteBatchResult>,
+  inspectDownloads: (paths: string[]) => ipcRenderer.invoke('inspect-downloads', paths) as Promise<DownloadReport>,
+  previewCleanup: (paths: string[], checks: DownloadFinding[]) => ipcRenderer.invoke('preview-cleanup', paths, checks) as Promise<import('../shared/contracts').CleanupPreview>,
+  trashEntries: (paths: string[], reviewedMode: boolean, checks: DownloadFinding[]) => ipcRenderer.invoke('trash-entries', paths, reviewedMode, checks) as Promise<DeleteBatchResult>,
   onTrashProgress: (cb: (data: { requestedPath: string; path: string; status: DeleteItemStatus; error?: string }) => void) => {
     const handler = (_: Electron.IpcRendererEvent, data: { requestedPath: string; path: string; status: DeleteItemStatus; error?: string }) => cb(data)
     ipcRenderer.on('trash-progress', handler)
     return () => ipcRenderer.off('trash-progress', handler)
   },
+  cacheReferences: (scanId: string) => ipcRenderer.invoke('cache-references', scanId) as Promise<CacheReferences | null>,
+  cacheActivity: (request: CacheActivityRequest) => ipcRenderer.invoke('cache-activity', request) as Promise<CacheActivity>,
   getItemStats: (path: string) => ipcRenderer.invoke('get-item-stats', path),
 
   // ── App leftover detection ────────────────────────────────────────────────
   findAppLeftovers: () => ipcRenderer.invoke('find-app-leftovers') as Promise<LeftoverScanResult>,
 
-  // ── Ollama AI ─────────────────────────────────────────────────────────────
-  // Listeners are registered once; only the callback reference is swapped.
-  // This prevents duplicate listeners when effects re-run (e.g. React StrictMode).
-  startOllamaAnalysis: (payload: {
-    path: string
-    name: string
-    isDir: boolean
-    sizeKB: number
-  }) => ipcRenderer.send('ollama-start', payload),
-  cancelOllamaAnalysis: () => ipcRenderer.send('ollama-cancel'),
-  onOllamaModel: (cb: (model: string) => void) => { ollamaCallbacks.model = cb },
-  onOllamaToken: (cb: (token: string) => void) => { ollamaCallbacks.token = cb },
-  onOllamaDone:  (cb: (error: string | null) => void) => { ollamaCallbacks.done = cb },
-  removeOllamaListeners: () => {
-    ollamaCallbacks.model = null
-    ollamaCallbacks.token = null
-    ollamaCallbacks.done  = null
-  },
+  // Item info analysis
+  analyzeItem: (request: AnalysisRequest) => ipcRenderer.invoke('analysis:run', request) as Promise<AnalysisResult>,
+  cancelAnalysis: () => ipcRenderer.send('analysis:cancel'),
 
   // ── Settings & background scan ────────────────────────────────────────────
   getSettings: () => ipcRenderer.invoke('get-settings'),
@@ -101,6 +77,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => appearanceCallbacks.delete(cb)
   },
   getHomeDir: () => ipcRenderer.invoke('get-home-dir') as Promise<string>,
+  getDriveSpace: () => ipcRenderer.invoke('get-drive-space') as Promise<DriveSpace | null>,
   getAppVersion: () => ipcRenderer.invoke('get-app-version') as Promise<string>,
   getAppArch: () => ipcRenderer.invoke('get-app-arch') as Promise<string>,
   saveSettings: (settings: unknown) => ipcRenderer.invoke('save-settings', settings),
@@ -160,9 +137,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // ── AI mode ───────────────────────────────────────────────────────────────
-  getAiCapabilities: () => ipcRenderer.invoke('get-ai-capabilities') as Promise<AiCapabilities>,
-  configureCloudAi: (apiKey: string) => ipcRenderer.invoke('cloud-ai:configure', apiKey) as Promise<AiCapabilities>,
-  removeCloudAiCredential: () => ipcRenderer.invoke('cloud-ai:remove') as Promise<AiCapabilities>,
+  cloudAiStatus: () => ipcRenderer.invoke('cloud-ai:status') as Promise<boolean>,
   getAiMode: () => ipcRenderer.invoke('get-ai-mode') as Promise<'cloud' | 'ollama'>,
-  setAiMode: (mode: 'cloud' | 'ollama') => ipcRenderer.invoke('set-ai-mode', mode) as Promise<'cloud' | 'ollama'>,
+  setAiMode: (mode: 'cloud' | 'ollama', enabled?: boolean) => ipcRenderer.invoke('set-ai-mode', mode, enabled) as Promise<'cloud' | 'ollama'>,
 })

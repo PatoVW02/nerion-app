@@ -1,15 +1,20 @@
 import type { DiskEntry } from '../types'
-import { isSameOrDescendantPath } from './path'
+import { isSameOrDescendantPath, normalizeUiPath, pathParent } from './path'
 
-/**
- * Collapse overlapping UI selections for size and free-tier quota accounting.
- * The original list is still sent to main so every user selection receives a
- * structured result, including selections covered by a parent.
- */
+// Only count the topmost selection. An included child must not inflate the
+// amount or appear as a second review target under its containing folder.
 export function collapseOverlappingEntries(entries: DiskEntry[]): DiskEntry[] {
-  return entries.filter((entry) => !entries.some(
-    (other) => other.path !== entry.path && isSameOrDescendantPath(entry.path, other.path),
-  ))
+  const keyed = new Map(entries.map(entry => [normalizeUiPath(entry.path), entry]))
+  return [...keyed.values()].filter(entry => !selectedParent(entry.path, keyed))
+}
+
+export function selectedParent(path: string, selected: { has: (key: string) => boolean }) {
+  let cursor = normalizeUiPath(path)
+  while (cursor && pathParent(cursor) !== cursor) {
+    cursor = pathParent(cursor)
+    if (selected.has(cursor)) return cursor
+  }
+  return null
 }
 
 /** A removed directory covers stale child selections as well as itself. */

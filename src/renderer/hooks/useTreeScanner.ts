@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { DiskEntry, type ScanIssue, type ScanSummaryV1, type SuspiciousFinding } from '../types'
-import { isSameOrDescendantPath, normalizeUiPath, pathParent } from '../utils/path'
+import { ScanTree } from '../utils/scan-tree'
+import { isSameOrDescendantPath, normalizeUiPath } from '../utils/path'
 import { CANCELLED_SCAN_WARNING, resolveScanTargets, scanCompletionWarning } from '../utils/scan-state'
 
 export type TreeMap = Map<string, DiskEntry[]>
@@ -17,29 +18,22 @@ export interface TreeScanState {
   cancelScan: () => void
 }
 
-// Insert into a sorted-descending array without copying it
-function insertSorted(arr: DiskEntry[], entry: DiskEntry): void {
-  let lo = 0
-  let hi = arr.length
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (arr[mid].sizeKB >= entry.sizeKB) lo = mid + 1
-    else hi = mid
-  }
-  arr.splice(lo, 0, entry)
-}
-
-export function useTreeScanner(rootPath: string | null, scanTrigger: number, scanPaths?: string[] | null): TreeScanState {
-  const internalTree = useRef<TreeMap>(new Map())
+export function useTreeScanner(
+  rootPath: string | null,
+  scanTrigger: number,
+  scanPaths: string[] | null,
+  currentPath: string | null,
+): TreeScanState {
+  const internalTree = useRef(new ScanTree())
   const pendingCount = useRef(0)
-  const dirtyParents = useRef(new Set<string>())
+  const visiblePaths = useRef<string[]>([])
+  visiblePaths.current = currentPath && currentPath !== rootPath
+    ? [currentPath]
+    : scanPaths ?? (rootPath ? [rootPath] : [])
   const batchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeScanId = useRef<string | null>(null)
   const scanIssues = useRef<ScanIssue[]>([])
   const suspiciousFindings = useRef(new Map<string, SuspiciousFinding>())
-  // Keep a ref so the effect always uses the latest scanPaths without adding it to deps
-  const scanPathsRef = useRef<string[] | null>(scanPaths ?? null)
-  scanPathsRef.current = scanPaths ?? null
 
   const [state, setState] = useState<Omit<TreeScanState, 'removeEntries' | 'cancelScan'>>({
     tree: new Map(),
@@ -56,10 +50,11 @@ export function useTreeScanner(rootPath: string | null, scanTrigger: number, sca
     let changed = false
 
     // Remove entries that appear as children inside their parent bucket
-    for (const [dirPath, entries] of internalTree.current) {
+    const updated = new ScanTree(internalTree.current)
+    for (const [dirPath, entries] of updated) {
       const filtered = entries.filter(e => !pathSet.has(normalizeUiPath(e.path)))
       if (filtered.length !== entries.length) {
-        internalTree.current.set(dirPath, filtered)
+        updated.set(dirPath, filtered)
         changed = true
       }
     }
@@ -67,10 +62,10 @@ export function useTreeScanner(rootPath: string | null, scanTrigger: number, sca
     // Also remove directory buckets for deleted paths and all their descendants.
     // Without this, deleting ".venv" leaves the ".venv" bucket (and sub-buckets)
     // in internalTree, so their children keep appearing in SmartClean / ReviewPanel.
-    for (const dirPath of [...internalTree.current.keys()]) {
+    for (const dirPath of updated.keys()) {
       const directoryKey = normalizeUiPath(dirPath)
       if ([...pathSet].some(p => isSameOrDescendantPath(directoryKey, p))) {
-        internalTree.current.delete(dirPath)
+        updated.delete(dirPath)
         changed = true
       }
     }
@@ -83,9 +78,10 @@ export function useTreeScanner(rootPath: string | null, scanTrigger: number, sca
     }
 
     if (changed || previousFindingCount !== suspiciousFindings.current.size) {
+      internalTree.current = updated
       setState(prev => ({
         ...prev,
-        tree: new Map(internalTree.current),
+        tree: updated,
         suspiciousFindings: [...suspiciousFindings.current.values()],
       }))
     }
@@ -102,31 +98,36 @@ export function useTreeScanner(rootPath: string | null, scanTrigger: number, sca
     window.electronAPI.removeScanListeners()
     activeScanId.current = null
     // Flush whatever partial results exist and mark scanning as done
-    const newTree = new Map<string, DiskEntry[]>()
-    for (const [k, v] of internalTree.current) {
-      newTree.set(k, v.slice())
-    }
+    const tree = internalTree.current.finish()
+    const scannedCount = pendingCount.current
     setState(prev => ({
       ...prev,
-      tree: newTree,
+      tree,
+      scannedCount,
       scanning: false,
       error: CANCELLED_SCAN_WARNING,
       suspiciousFindings: [...suspiciousFindings.current.values()],
     }))
   }, [])
 
+  // Changing folders during a scan should also work between progress ticks.
   useEffect(() => {
+    if (!activeScanId.current) return
+    const tree = internalTree.current.snapshot(visiblePaths.current)
+    setState(prev => prev.scanning ? { ...prev, tree } : prev)
+  }, [currentPath])
+
+  // Never paint the previous scan’s review actions for the new location.
+  useLayoutEffect(() => {
+    internalTree.current = new ScanTree()
+    scanIssues.current = []
+    suspiciousFindings.current = new Map()
     if (!rootPath) {
       setState({ tree: new Map(), scanning: false, scannedCount: 0, error: null, issues: [], summary: null, suspiciousFindings: [] })
       return
     }
 
-    // Reset for new root
-    internalTree.current = new Map()
     pendingCount.current = 0
-    dirtyParents.current = new Set()
-    scanIssues.current = []
-    suspiciousFindings.current = new Map()
     if (batchTimer.current) clearTimeout(batchTimer.current)
     batchTimer.current = null
 
@@ -135,26 +136,15 @@ export function useTreeScanner(rootPath: string | null, scanTrigger: number, sca
 
     function flushBatch(finalScan: boolean, finalError: string | null = null, summary: ScanSummaryV1 | null = null) {
       batchTimer.current = null
-      // Only clone buckets changed since the previous render. Copying every
-      // directory on every progress tick becomes quadratic on large scans.
-      const changedParents = [...dirtyParents.current]
-      dirtyParents.current.clear()
-      setState((previous) => {
-        const newTree = new Map(previous.tree)
-        for (const parent of changedParents) {
-          const entries = internalTree.current.get(parent)
-          if (entries) newTree.set(parent, entries.slice())
-          else newTree.delete(parent)
-        }
-        return {
-          tree: newTree,
-          scanning: !finalScan,
-          scannedCount: pendingCount.current,
-          error: finalError,
-          issues: [...scanIssues.current],
-          summary,
-          suspiciousFindings: [...suspiciousFindings.current.values()],
-        }
+      const tree = finalScan ? internalTree.current.finish() : internalTree.current.snapshot(visiblePaths.current)
+      setState({
+        tree,
+        scanning: !finalScan,
+        scannedCount: pendingCount.current,
+        error: finalError,
+        issues: [...scanIssues.current],
+        summary,
+        suspiciousFindings: [...suspiciousFindings.current.values()],
       })
     }
 
@@ -163,38 +153,27 @@ export function useTreeScanner(rootPath: string | null, scanTrigger: number, sca
       batchTimer.current = setTimeout(() => flushBatch(false), 250)
     }
 
-    const unsubscribe = window.electronAPI.onScanEvent((event) => {
-      if (event.scanId !== activeScanId.current) return
-      if (event.event === 'issue') {
-        scanIssues.current.push(event.issue)
-        scheduleBatch()
-        return
+    const unsubscribe = window.electronAPI.onScanBatch(({ scanId, events }) => {
+      if (scanId !== activeScanId.current) return
+      for (const event of events) {
+        if (Array.isArray(event)) {
+          internalTree.current.add(event)
+          pendingCount.current++
+        } else if (event.event === 'issue') {
+          scanIssues.current.push(event.issue)
+        } else if (event.event === 'suspicious') {
+          suspiciousFindings.current.set(event.finding.id, event.finding)
+        } else {
+          activeScanId.current = null
+          if (batchTimer.current) clearTimeout(batchTimer.current)
+          flushBatch(true, scanCompletionWarning(event), event)
+          return
+        }
       }
-      if (event.event === 'summary') {
-        if (batchTimer.current) clearTimeout(batchTimer.current)
-        flushBatch(true, scanCompletionWarning(event), event)
-        return
-      }
-      if (event.event === 'suspicious') {
-        suspiciousFindings.current.set(event.finding.id, event.finding)
-        scheduleBatch()
-        return
-      }
-
-      const entry: DiskEntry = event
-      const parent = pathParent(entry.path)
-      let siblings = internalTree.current.get(parent)
-      if (!siblings) {
-        siblings = []
-        internalTree.current.set(parent, siblings)
-      }
-      insertSorted(siblings, entry)
-      dirtyParents.current.add(parent)
-      pendingCount.current++
       scheduleBatch()
     })
 
-    activeScanId.current = window.electronAPI.startScan(resolveScanTargets(rootPath, scanPathsRef.current))
+    activeScanId.current = window.electronAPI.startScan(resolveScanTargets(rootPath, scanPaths))
 
     return () => {
       if (batchTimer.current) clearTimeout(batchTimer.current)
@@ -202,7 +181,7 @@ export function useTreeScanner(rootPath: string | null, scanTrigger: number, sca
       window.electronAPI.cancelScan()
       unsubscribe()
     }
-  }, [rootPath, scanTrigger])
+  }, [rootPath, scanTrigger, scanPaths])
 
   return { ...state, removeEntries, cancelScan }
 }

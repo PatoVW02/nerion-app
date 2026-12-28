@@ -58,7 +58,7 @@ impl ScanProfile {
 
     fn yield_policy(self) -> (u64, Duration) {
         match self {
-            Self::Interactive => (128, Duration::from_millis(1)),
+            Self::Interactive => (512, Duration::from_millis(1)),
             Self::Background => (64, Duration::from_millis(2)),
         }
     }
@@ -78,9 +78,10 @@ fn apply_process_priority(profile: ScanProfile) {
 #[cfg(not(windows))]
 fn apply_process_priority(_profile: ScanProfile) {}
 
-struct ScanContext<'a, W: Write> {
-    scan_id: &'a str,
-    root_id: &'a str,
+struct ScanContext<W: Write> {
+    scan_id: String,
+    root_id: String,
+    mirrors: HashSet<PathBuf>,
     writer: W,
     seen_hardlinks: HashSet<(u64, u64)>,
     entry_count: u64,
@@ -114,6 +115,11 @@ fn json_string(value: &str) -> String {
 
 #[cfg(unix)]
 fn file_identity(_path: &Path, metadata: &Metadata) -> (Option<u64>, Option<u64>) {
+    // Single-link files cannot occur twice during an ordinary tree walk.
+    // Keep the first identity of *every* real link, including cross-root pairs.
+    if metadata.nlink() <= 1 {
+        return (None, None);
+    }
     (Some(metadata.dev()), Some(metadata.ino()))
 }
 
@@ -126,7 +132,7 @@ fn file_identity(path: &Path, _metadata: &Metadata) -> (Option<u64>, Option<u64>
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     let succeeded =
         unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } != 0;
-    if !succeeded {
+    if !succeeded || info.nNumberOfLinks <= 1 {
         return (None, None);
     }
     let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
@@ -160,42 +166,87 @@ fn allocated_size(_path: &Path, metadata: &Metadata) -> u64 {
     metadata.len()
 }
 
-fn option_number(value: Option<u64>) -> String {
-    value
-        .map(|v| json_string(&v.to_string()))
-        .unwrap_or_else(|| "null".to_string())
+#[cfg(target_os = "macos")]
+fn volume_mirrors(root: &Path) -> HashSet<PathBuf> {
+    let mut mirrors = HashSet::new();
+    // A full macOS walk can reach a Data volume firmlink twice. Suppress
+    // only a verified duplicate with an accessible canonical counterpart.
+    // Narrow scans of Data, and folders unique to Data, must remain visible.
+    if root != Path::new("/") {
+        return mirrors;
+    }
+    if let Ok(table) = fs::read_to_string("/usr/share/firmlinks") {
+        for line in table.lines() {
+            let Some((canonical, relative)) = line.split_once('\t') else {
+                continue;
+            };
+            let relative = relative.trim();
+            if !canonical.starts_with('/')
+                || relative.is_empty()
+                || Path::new(relative).is_absolute()
+            {
+                continue;
+            }
+            let mirror = Path::new("/System/Volumes/Data").join(relative);
+            if let (Ok(a), Ok(b)) = (
+                fs::symlink_metadata(canonical),
+                fs::symlink_metadata(&mirror),
+            ) {
+                if a.is_dir()
+                    && b.is_dir()
+                    && a.dev() == b.dev()
+                    && a.ino() == b.ino()
+                    && fs::read_dir(canonical).is_ok()
+                {
+                    mirrors.insert(mirror);
+                }
+            }
+        }
+    }
+    mirrors
 }
 
-impl<W: Write> ScanContext<'_, W> {
+#[cfg(not(target_os = "macos"))]
+fn volume_mirrors(_root: &Path) -> HashSet<PathBuf> {
+    HashSet::new()
+}
+
+fn option_number(value: Option<u64>) -> std::borrow::Cow<'static, str> {
+    match value {
+        Some(v) => format!("\"{}\"", v).into(),
+        None => "null".into(),
+    }
+}
+
+impl<W: Write> ScanContext<W> {
     fn write_entry(
         &mut self,
-        path: &Path,
         full_path: &str,
         allocated_bytes: u64,
         is_dir: bool,
-        metadata: &Metadata,
+        (device, inode): (Option<u64>, Option<u64>),
         hardlink_duplicate: bool,
+        (latest_change, locked): (u64, bool),
     ) {
-        let (device, inode) = file_identity(path, metadata);
-        let line = format!(
-            "{{\"protocolVersion\":{},\"event\":\"entry\",\"scanId\":{},\"rootId\":{},\"path\":{},\"allocatedBytes\":{},\"isDir\":{},\"device\":{},\"inode\":{},\"hardlinkDuplicate\":{}}}",
+        let _ = writeln!(
+            self.writer,
+            "{{\"protocolVersion\":{},\"event\":\"entry\",\"scanId\":{},\"rootId\":{},\"path\":{},\"allocatedBytes\":{},\"isDir\":{},\"device\":{},\"inode\":{},\"hardlinkDuplicate\":{}{}{}}}",
             PROTOCOL_VERSION,
-            json_string(self.scan_id),
-            json_string(self.root_id),
+            self.scan_id,
+            self.root_id,
             json_string(full_path),
             allocated_bytes,
             is_dir,
             option_number(device),
             option_number(inode),
             hardlink_duplicate,
+            if is_dir { format!(",\"latestChange\":{}", latest_change) } else { String::new() },
+            if locked { ",\"locked\":true" } else { "" },
         );
-        let _ = writeln!(self.writer, "{}", line);
         self.entry_count += 1;
-        if self.entry_count.is_multiple_of(128) {
-            let _ = self.writer.flush();
-        }
         let (yield_every, duration) = self.profile.yield_policy();
         if self.entry_count.is_multiple_of(yield_every) {
+            let _ = self.writer.flush();
             thread::sleep(duration);
         }
     }
@@ -204,8 +255,8 @@ impl<W: Write> ScanContext<'_, W> {
         let line = format!(
             "{{\"protocolVersion\":{},\"event\":\"issue\",\"scanId\":{},\"rootId\":{},\"issue\":{{\"path\":{},\"code\":{},\"message\":{}}}}}",
             PROTOCOL_VERSION,
-            json_string(self.scan_id),
-            json_string(self.root_id),
+            self.scan_id,
+            self.root_id,
             json_string(valid_path),
             json_string(code),
             json_string(message),
@@ -214,21 +265,22 @@ impl<W: Write> ScanContext<'_, W> {
         self.issue_count += 1;
     }
 
-    fn write_summary(&mut self) {
+    fn write_summary(&mut self, latest_change: u64) {
         let complete = self.issue_count == 0;
         let journal_id = self
             .journal_id
             .map(|value| json_string(&value.to_string()))
             .unwrap_or_else(|| "null".to_string());
         let line = format!(
-            "{{\"protocolVersion\":{},\"event\":\"summary\",\"scanId\":{},\"rootId\":{},\"complete\":{},\"cancelled\":false,\"entryCount\":{},\"issueCount\":{},\"rootsCompleted\":1,\"rootsRequested\":1,\"fatalError\":null,\"journalId\":{}}}",
+            "{{\"protocolVersion\":{},\"event\":\"summary\",\"scanId\":{},\"rootId\":{},\"complete\":{},\"cancelled\":false,\"entryCount\":{},\"issueCount\":{},\"rootsCompleted\":1,\"rootsRequested\":1,\"fatalError\":null,\"journalId\":{},\"latestChange\":{}}}",
             PROTOCOL_VERSION,
-            json_string(self.scan_id),
-            json_string(self.root_id),
+            self.scan_id,
+            self.root_id,
             complete,
             self.entry_count,
             self.issue_count,
             journal_id,
+            latest_change,
         );
         let _ = writeln!(self.writer, "{}", line);
         let _ = self.writer.flush();
@@ -246,7 +298,7 @@ fn issue_code(error: &io::Error) -> &'static str {
 fn protocol_path<'p, W: Write>(
     path: &'p Path,
     nearest_valid_path: &str,
-    context: &mut ScanContext<'_, W>,
+    context: &mut ScanContext<W>,
     message: &str,
 ) -> Option<&'p str> {
     match path.to_str() {
@@ -258,33 +310,56 @@ fn protocol_path<'p, W: Write>(
     }
 }
 
-fn walk_dir<W: Write>(path: &Path, root: &Path, context: &mut ScanContext<'_, W>) -> u64 {
-    // Traversal is only allowed through paths that can round-trip through the
-    // UTF-8 JSON protocol. The root is validated by main and every child is
-    // validated below before metadata access or recursion.
-    let valid_path = match protocol_path(
-        path,
-        root.to_str().unwrap_or("."),
-        context,
-        "Skipped an entry whose path is not valid UTF-8 and cannot be represented safely.",
-    ) {
-        Some(value) => value,
-        None => return 0,
-    };
-    let own_metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            context.write_issue(valid_path, issue_code(&error), &error.to_string());
-            return 0;
-        }
-    };
-    let mut total = allocated_size(path, &own_metadata);
+// Seconds since the epoch, with zero reserved for missing evidence. Accumulate
+// during the existing walk so project grouping needs no additional file reads.
+fn modified_seconds(metadata: &Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |age| age.as_secs())
+}
+
+// These trees expose live handles or files on another device. During a
+// broader scan keep a locked boundary in the map instead of counting them
+// as local storage. An explicit scan root is still checked as requested.
+#[cfg(target_os = "macos")]
+fn virtual_directory(path: &str) -> bool {
+    if path == "/dev/fd" {
+        return true;
+    }
+    if !path.ends_with("/CoreDevice/DeviceFS") {
+        return false;
+    }
+    let canonical = path.strip_prefix("/System/Volumes/Data").unwrap_or(path);
+    matches!(canonical.strip_prefix("/Users/").and_then(|s| s.split_once('/')),
+        Some((owner, "Library/Developer/CoreDevice/DeviceFS")) if !owner.is_empty())
+}
+
+fn combine_changes(previous: u64, next: u64) -> u64 {
+    if previous == 0 || next == 0 {
+        0
+    } else {
+        previous.max(next)
+    }
+}
+
+fn walk_dir<W: Write>(
+    path: &Path,
+    valid_path: &str,
+    own_metadata: &Metadata,
+    context: &mut ScanContext<W>,
+) -> (u64, u64) {
+    // The caller already checked the native path, type and symlink metadata.
+    let mut total = allocated_size(path, own_metadata);
+    let mut latest = modified_seconds(own_metadata);
+    let initial_issues = context.issue_count;
 
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) => {
             context.write_issue(valid_path, issue_code(&error), &error.to_string());
-            return total;
+            return (total, 0);
         }
     };
 
@@ -310,6 +385,12 @@ fn walk_dir<W: Write>(path: &Path, root: &Path, context: &mut ScanContext<'_, W>
             Some(value) => value,
             None => continue,
         };
+        if !context.mirrors.is_empty()
+            && child_path_string.starts_with("/System/Volumes/Data/")
+            && context.mirrors.contains(&child_path)
+        {
+            continue;
+        }
         let metadata = match fs::symlink_metadata(&child_path) {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -319,23 +400,31 @@ fn walk_dir<W: Write>(path: &Path, root: &Path, context: &mut ScanContext<'_, W>
         };
 
         let file_type = metadata.file_type();
+        if !metadata.is_dir() {
+            latest = combine_changes(latest, modified_seconds(&metadata));
+        }
         if file_type.is_symlink() {
             continue;
         }
 
         if metadata.is_dir() {
-            let dir_size = walk_dir(&child_path, root, context);
-            total = total.saturating_add(dir_size);
-            if child_path != root {
-                context.write_entry(
-                    &child_path,
-                    child_path_string,
-                    dir_size,
-                    true,
-                    &metadata,
-                    false,
-                );
+            #[cfg(target_os = "macos")]
+            if virtual_directory(child_path_string) {
+                context.write_entry(child_path_string, 0, true, (None, None), false, (0, true));
+                latest = 0;
+                continue;
             }
+            let (dir_size, changed) = walk_dir(&child_path, child_path_string, &metadata, context);
+            latest = combine_changes(latest, changed);
+            total = total.saturating_add(dir_size);
+            context.write_entry(
+                child_path_string,
+                dir_size,
+                true,
+                (None, None),
+                false,
+                (changed, removal_locked(&metadata)),
+            );
         } else if metadata.is_file() {
             let (device, inode) = file_identity(&child_path, &metadata);
             let identity = device.zip(inode);
@@ -348,20 +437,74 @@ fn walk_dir<W: Write>(path: &Path, root: &Path, context: &mut ScanContext<'_, W>
                 allocated_size(&child_path, &metadata)
             };
             total = total.saturating_add(size);
-            if child_path != root {
-                context.write_entry(
-                    &child_path,
-                    child_path_string,
-                    size,
-                    false,
-                    &metadata,
-                    duplicate,
-                );
-            }
+            context.write_entry(
+                child_path_string,
+                size,
+                false,
+                (device, inode),
+                duplicate,
+                (0, removal_locked(&metadata)),
+            );
         }
     }
 
-    total
+    (
+        total,
+        if context.issue_count == initial_issues {
+            latest
+        } else {
+            0
+        },
+    )
+}
+
+// Darwin's immutable, append-only, restricted, nounlink and firmlink flags.
+// Reading a file (even with Full Disk Access) conveys no removal permission.
+#[cfg(target_os = "macos")]
+fn removal_locked(meta: &Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt as MacMetadataExt;
+    const DENY_FLAGS: u32 = 0x0000_0006 | 0x001e_0000 | 0x0080_0000;
+    meta.st_flags() & DENY_FLAGS != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn removal_locked(_: &Metadata) -> bool {
+    false
+}
+
+// Read-only final check. Never descend through links, mounted filesystems
+// or directories that could not be inspected. No paths are printed.
+#[cfg(target_os = "macos")]
+fn check_removal(path: &Path, recursive: bool) -> io::Result<bool> {
+    let Some(parent) = path.parent() else {
+        return Ok(false);
+    };
+    // A mount's no-unlink flag protects that directory itself. It does
+    // not make every normal file under /Users immutable.
+    use std::os::macos::fs::MetadataExt as MacMetadataExt;
+    for ancestor in parent.ancestors() {
+        if fs::metadata(ancestor)?.st_flags() & 0x000e_0006 != 0 {
+            return Ok(false);
+        }
+    }
+    let parent_info = fs::metadata(parent)?;
+    let mut pending = vec![path.to_owned()];
+    while let Some(current) = pending.pop() {
+        let info = fs::symlink_metadata(&current)?;
+        if info.dev() != parent_info.dev() || removal_locked(&info) || current.to_str().is_none() {
+            return Ok(false);
+        }
+        if info.is_dir() {
+            if recursive {
+                for child in fs::read_dir(&current)? {
+                    pending.push(child?.path());
+                }
+            }
+        } else if !info.is_file() && !info.is_symlink() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn main() {
@@ -373,6 +516,28 @@ fn main() {
             std::process::exit(1);
         }
     };
+    #[cfg(target_os = "macos")]
+    if target == Path::new("--check-scan-access") {
+        // Test the same access boundary as the app without disclosing any names.
+        let accessible = fs::read_dir("/Library/Application Support/com.apple.TCC")
+            .and_then(|mut entries| entries.next().transpose())
+            .is_ok();
+        println!("{}", if accessible { "available" } else { "restricted" });
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if target == Path::new("--check-cleanup") || target == Path::new("--check-items") {
+        let recursive = target == Path::new("--check-cleanup");
+        for arg in args {
+            let result = match check_removal(Path::new(&arg), recursive) {
+                Ok(true) => "clear",
+                Ok(false) => "protected",
+                Err(_) => "unchecked",
+            };
+            println!("{result}");
+        }
+        return;
+    }
     let scan_id = args
         .next()
         .and_then(|value| value.into_string().ok())
@@ -390,9 +555,10 @@ fn main() {
     let journal_id = current_journal_id();
     let stdout = io::stdout();
     let mut context = ScanContext {
-        scan_id: &scan_id,
-        root_id: &root_id,
-        writer: io::BufWriter::new(stdout.lock()),
+        scan_id: json_string(&scan_id),
+        root_id: json_string(&root_id),
+        mirrors: volume_mirrors(&target),
+        writer: io::BufWriter::with_capacity(64 * 1024, stdout.lock()),
         seen_hardlinks: HashSet::new(),
         entry_count: 0,
         issue_count: 0,
@@ -400,16 +566,16 @@ fn main() {
         journal_id,
     };
 
-    if target.to_str().is_none() {
+    let Some(target_str) = target.to_str() else {
         let nearest_valid = target.parent().and_then(Path::to_str).unwrap_or(".");
         context.write_issue(
             nearest_valid,
             "non_utf8_path",
             "The scan root is not valid UTF-8 and cannot be represented safely.",
         );
-        context.write_summary();
+        context.write_summary(0);
         return;
-    }
+    };
 
     let metadata = match fs::symlink_metadata(&target) {
         Ok(metadata) => metadata,
@@ -424,13 +590,29 @@ fn main() {
         std::process::exit(2);
     }
 
-    let _ = walk_dir(&target, &target, &mut context);
-    context.write_summary();
+    let (_, latest_change) = walk_dir(&target, target_str, &metadata, &mut context);
+    context.write_summary(latest_change);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_skip_virtual_system_directories() {
+        assert!(virtual_directory("/dev/fd"));
+        assert!(virtual_directory("/Users/Sample/Library/Developer/CoreDevice/DeviceFS"));
+        assert!(virtual_directory("/System/Volumes/Data/Users/Sample/Library/Developer/CoreDevice/DeviceFS"));
+        for ordinary in [
+            "/dev/fd-backup", "/Users/Sample/dev/fd",
+            "/Users/Sample/Library/Developer/CoreDevice/DeviceFS-backup",
+            "/Users/Sample/source/Library/Developer/CoreDevice/DeviceFS",
+            "/Users/Sample/Library/Developer/CoreSimulator/Devices",
+        ] {
+            assert!(!virtual_directory(ordinary));
+        }
+    }
 
     #[test]
     fn json_string_escapes_arbitrary_file_name_characters() {
@@ -448,6 +630,10 @@ mod tests {
         let original = root.join("original");
         let linked = root.join("linked");
         fs::write(&original, b"scanner fixture").expect("write fixture");
+        assert_eq!(
+            file_identity(&original, &fs::metadata(&original).unwrap()),
+            (None, None)
+        );
         fs::hard_link(&original, &linked).expect("create hard link");
 
         let original_identity = file_identity(
@@ -456,6 +642,8 @@ mod tests {
         );
         let linked_identity =
             file_identity(&linked, &fs::metadata(&linked).expect("linked metadata"));
+        #[cfg(any(unix, windows))]
+        assert!(original_identity.0.is_some() && original_identity.1.is_some());
         assert_eq!(original_identity, linked_identity);
 
         fs::remove_dir_all(&root).expect("remove fixture directory");
@@ -474,8 +662,9 @@ mod tests {
         let invalid_path = root.join(invalid_name);
 
         let mut context = ScanContext {
-            scan_id: "invalid-utf8-scan",
-            root_id: "root-fixture",
+            scan_id: json_string("invalid-utf8-scan"),
+            root_id: json_string("root-fixture"),
+            mirrors: HashSet::new(),
             writer: Vec::<u8>::new(),
             seen_hardlinks: HashSet::new(),
             entry_count: 0,
@@ -502,7 +691,7 @@ mod tests {
             valid_path.to_str(),
             "valid Unicode must round-trip exactly"
         );
-        context.write_summary();
+        context.write_summary(0);
 
         assert_eq!(
             context.entry_count, 0,
@@ -518,6 +707,35 @@ mod tests {
             !output.contains('�'),
             "a lossy replacement path must never be emitted"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn firmlinks_are_only_suppressed_during_full_volume_scans() {
+        let data = Path::new("/System/Volumes/Data");
+        assert!(volume_mirrors(data).is_empty());
+        assert!(volume_mirrors(Path::new("/Users")).is_empty());
+        let mirrors = volume_mirrors(Path::new("/"));
+        assert!(!mirrors.contains(data));
+        for mirror in &mirrors {
+            assert!(mirror.starts_with(data));
+        }
+        if let (Ok(a), Ok(b)) = (
+            fs::symlink_metadata("/Users"),
+            fs::symlink_metadata(data.join("Users")),
+        ) {
+            if (a.dev(), a.ino()) == (b.dev(), b.ino()) && fs::read_dir("/Users").is_ok() {
+                assert!(mirrors.contains(&data.join("Users")));
+            }
+        }
+    }
+
+    #[test]
+    fn directory_changes_keep_recent_edits_and_propagate_missing_dates() {
+        assert_eq!(combine_changes(40, 210), 210);
+        assert_eq!(combine_changes(500, 100), 500);
+        assert_eq!(combine_changes(0, 210), 0);
+        assert_eq!(combine_changes(210, 0), 0);
     }
 
     #[test]

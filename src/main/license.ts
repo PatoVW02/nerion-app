@@ -7,9 +7,9 @@ import type { LicenseKind, LicenseSnapshot } from '../shared/contracts'
 const LS_API = 'https://api.lemonsqueezy.com/v1/licenses'
 const VALIDATION_INTERVAL_MS = 24 * 60 * 60 * 1000
 const MONTHLY_OFFLINE_GRACE_MS = 72 * 60 * 60 * 1000
-const env = (import.meta as unknown as { env: Record<string, string> }).env
-const MONTHLY_VARIANT_ID = env.VITE_MONTHLY_VARIANT_ID ? Number(env.VITE_MONTHLY_VARIANT_ID) : null
-const LIFETIME_VARIANT_ID = env.VITE_LIFETIME_VARIANT_ID ? Number(env.VITE_LIFETIME_VARIANT_ID) : null
+// Refer to each public setting directly so Vite can inline it in the main bundle.
+const MONTHLY_VARIANT_ID = Number(import.meta.env.VITE_MONTHLY_VARIANT_ID) || null
+const LIFETIME_VARIANT_ID = Number(import.meta.env.VITE_LIFETIME_VARIANT_ID) || null
 
 interface LicenseFile {
   schemaVersion: 3
@@ -119,7 +119,7 @@ function parseLicensePayload(value: unknown): LicenseFile | null {
 
 function protectLicense(data: LicenseFile): SecureLicenseEnvelope {
   if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error('Secure license storage is unavailable on this device.')
+    throw new Error('Nerion can’t save your license securely on this device.')
   }
   return {
     schemaVersion: 3,
@@ -360,6 +360,13 @@ export function getLicenseInfo(): LicenseSnapshot {
   return snapshot()
 }
 
+/** Main-process-only credential used to authorize the Nerion Cloud AI relay. */
+export function getCloudLicenseAuthorization(): { licenseKey: string; instanceId: string } | null {
+  const file = loadFile()
+  if (!file || !snapshot(file).active) return null
+  return { licenseKey: file.key, instanceId: file.instanceId }
+}
+
 async function releaseActivationSlot(key: string, instanceId: string): Promise<void> {
   try {
     await postForm('deactivate', { license_key: key, instance_id: instanceId })
@@ -367,6 +374,24 @@ async function releaseActivationSlot(key: string, instanceId: string): Promise<v
     // This is compensation for an activation that cannot be committed locally.
     // The original, still-valid entitlement remains untouched either way.
   }
+}
+
+// Only send known, actionable messages to the renderer. Lemon Squeezy's
+// activation limit, expiry and subscription errors all contain "license key".
+function activationError(reason: unknown): string {
+  const message = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : ''
+  if (/activation limit|already activated/i.test(message))
+    return 'This license has reached its activation limit. Deactivate it on another device first.'
+  if (/subscription is not active|subscription.*past due/i.test(message))
+    return 'This subscription is inactive. Check its payment status in Lemon Squeezy.'
+  if (/expired/i.test(message)) return 'This license has expired. Check your subscription or contact support.'
+  if (/disabled|suspended/i.test(message)) return 'This license has been disabled. Contact support.'
+  if (/license[_ ]key (?:was )?not found|invalid license[_ ]key|license[_ ]key (?:is invalid|does not exist)/i.test(message))
+    return 'Lemon Squeezy could not find this license key. Check the key in your receipt.'
+  if (/HTTP 429|too many requests/i.test(message)) return 'Too many activation attempts. Wait a minute and try again.'
+  if (/network|fetch|offline|ECONN|ENOTFOUND|net::ERR_|timed? ?out/i.test(message))
+    return 'Could not reach Lemon Squeezy. Check your connection and try again.'
+  return 'Nerion could not confirm activation with Lemon Squeezy. Try again later.'
 }
 
 export async function activateLicense(rawKey: string): Promise<{ ok: true; info: LicenseSnapshot } | { ok: false; error: string }> {
@@ -381,20 +406,20 @@ export async function activateLicense(rawKey: string): Promise<{ ok: true; info:
       instance_name: activationInstanceName(),
     })
     if (data.activated !== true || typeof data.instance?.id !== 'string' || !data.instance.id) {
-      return { ok: false, error: data.error ?? 'The license could not be activated.' }
+      return { ok: false, error: activationError(data.error) }
     }
     const status = data.license_key?.status
-    if (!status || !['active', 'inactive', 'expired', 'disabled'].includes(status)) {
-      return { ok: false, error: 'The license server omitted the license status.' }
+    if (status !== 'active') {
+      await releaseActivationSlot(key, data.instance.id)
+      const message = status === 'expired' || status === 'disabled' || status === 'inactive'
+        ? `This license is ${status} and cannot be activated.`
+        : 'The license server omitted the license status.'
+      return { ok: false, error: message }
     }
     const kind = detectLicenseKind(data.meta, data.license_key)
     if (!kind) {
       await releaseActivationSlot(key, data.instance.id)
-      return { ok: false, error: 'The license plan could not be identified. Check the configured Lemon Squeezy variant IDs.' }
-    }
-    if (status !== 'active') {
-      await releaseActivationSlot(key, data.instance.id)
-      return { ok: false, error: `This license is ${status} and cannot be activated.` }
+      return { ok: false, error: 'Lemon Squeezy accepted the key, but this build cannot identify the Nerion plan. Update Nerion or contact support.' }
     }
     if (existingActive && existing?.kind === 'lifetime') {
       await releaseActivationSlot(key, data.instance.id)
@@ -421,13 +446,13 @@ export async function activateLicense(rawKey: string): Promise<{ ok: true; info:
         needsMonthlyCancellation: kind === 'lifetime' && existing?.kind === 'monthly' && existingActive,
         requiresOnlineValidation: false,
       })
-    } catch (error) {
+    } catch {
       await releaseActivationSlot(key, data.instance.id)
-      throw error
+      return { ok: false, error: 'Nerion could not save this license securely on your device. Check secure storage and try again.' }
     }
     return { ok: true, info: publish() }
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Could not reach the license server.' }
+    return { ok: false, error: activationError(error) }
   }
 }
 
@@ -444,14 +469,14 @@ async function performRevalidation(force: boolean): Promise<LicenseSnapshot> {
       instance_id: file.instanceId,
     })
     if (typeof data.valid !== 'boolean' || !data.license_key || typeof data.license_key.status !== 'string') {
-      throw new Error('License server returned an incomplete validation response.')
+      throw new Error('Nerion didn’t get all the details it needs to check your license.')
     }
     const status = data.license_key.status
     if (!['active', 'inactive', 'expired', 'disabled'].includes(status)) throw new Error('License server returned an unknown license status.')
     const detectedKind = detectLicenseKind(data.meta, data.license_key)
     const resolvedStatus = resolvedServerStatus(data.valid, status)
     if (file.requiresOnlineValidation && resolvedStatus === 'active' && !detectedKind) {
-      throw new Error('The license server did not identify the migrated license plan.')
+      throw new Error('Nerion couldn’t confirm which plan your old license uses.')
     }
     const updated: LicenseFile = {
       ...file,
@@ -469,7 +494,7 @@ async function performRevalidation(force: boolean): Promise<LicenseSnapshot> {
     saveFile({
       ...file,
       lastValidationAttempt: attemptTime,
-      validationError: error instanceof Error ? error.message : 'License validation is unavailable.',
+      validationError: error instanceof Error ? error.message : 'Nerion can’t check your license right now.',
     })
   }
   return publish()

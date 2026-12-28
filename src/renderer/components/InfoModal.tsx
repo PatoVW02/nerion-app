@@ -1,3 +1,4 @@
+import { AnalysisSection, LocalGuidance } from './ItemGuidance'
 import { useState, useEffect } from 'react'
 import { DiskEntry, ItemStats } from '../types'
 import { formatSize } from '../utils/format'
@@ -18,18 +19,6 @@ function FileIcon() {
       <path
         fillRule="evenodd"
         d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4z"
-        clipRule="evenodd"
-      />
-    </svg>
-  )
-}
-
-function SparkleIcon() {
-  return (
-    <svg className="w-3.5 h-3.5 text-violet-400" fill="currentColor" viewBox="0 0 20 20">
-      <path
-        fillRule="evenodd"
-        d="M5 2a1 1 0 011 1v1h1a1 1 0 010 2H6v1a1 1 0 01-2 0V6H3a1 1 0 010-2h1V3a1 1 0 011-1zm0 10a1 1 0 011 1v1h1a1 1 0 110 2H6v1a1 1 0 11-2 0v-1H3a1 1 0 110-2h1v-1a1 1 0 011-1zM12 2a1 1 0 01.967.744L14.146 7.2 17.5 9.134a1 1 0 010 1.732l-3.354 1.935-1.18 4.455a1 1 0 01-1.933 0L9.854 12.8 6.5 10.866a1 1 0 010-1.732l3.354-1.935 1.18-4.455A1 1 0 0112 2z"
         clipRule="evenodd"
       />
     </svg>
@@ -67,20 +56,10 @@ function formatDate(iso: string): string {
   }).format(new Date(iso))
 }
 
-function ollamaErrorMessage(raw: string): string {
-  if (raw.includes('ECONNREFUSED') || raw.includes('fetch') || raw.includes('not running')) {
-    return 'Ollama is not running. Start it with: ollama serve'
-  }
-  if (raw.includes('No models')) return raw
-  return raw
-}
-
 export function InfoModal({ entry, onClose, onTrash }: InfoModalProps) {
   const [stats, setStats] = useState<ItemStats | null>(null)
-  const [model, setModel] = useState<string | null>(null)
-  const [analysis, setAnalysis] = useState('')
-  const [analysisError, setAnalysisError] = useState<string | null>(null)
-  const [analysisComplete, setAnalysisComplete] = useState(false)
+  const [home, setHome] = useState<string | null>(null)
+  const [premium, setPremium] = useState(false)
 
   // Close on Escape
   useEffect(() => {
@@ -89,44 +68,16 @@ export function InfoModal({ entry, onClose, onTrash }: InfoModalProps) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  // Load stats + start AI stream
   useEffect(() => {
-    window.electronAPI.getItemStats(entry.path).then((result) => {
-      if (!('error' in result)) setStats(result)
-    })
-
-    window.electronAPI.removeOllamaListeners()
-    window.electronAPI.onOllamaModel((m) => setModel(m))
-    window.electronAPI.onOllamaToken((token) => setAnalysis((prev) => prev + token))
-    window.electronAPI.onOllamaDone((err) => {
-      setAnalysisComplete(true)
-      if (err) setAnalysisError(err)
-    })
-    window.electronAPI.startOllamaAnalysis({
-      path: entry.path,
-      name: entry.name,
-      isDir: entry.isDir,
-      sizeKB: entry.sizeKB
-    })
-
-    return () => {
-      window.electronAPI.cancelOllamaAnalysis()
-      window.electronAPI.removeOllamaListeners()
-    }
-  }, [entry])
-
-  // Parse the recommendation tag from the streamed text
-  const upper = analysis.toUpperCase()
-  const recommendation: 'KEEP' | 'DELETE' | null = upper.includes('RECOMMENDATION: DELETE')
-    ? 'DELETE'
-    : upper.includes('RECOMMENDATION: KEEP')
-    ? 'KEEP'
-    : null
-
-  // Strip the recommendation line from the visible text
-  const visibleText = analysis
-    .replace(/\nRECOMMENDATION: (KEEP|DELETE)\s*$/i, '')
-    .trim()
+    setStats(null)
+    let current = true
+    window.electronAPI.getHomeDir().then(setHome).catch(() => {})
+    window.electronAPI.getLicense().then(info => setPremium(info.active)).catch(() => {})
+    window.electronAPI.getItemStats(entry.path).then(result => {
+      if (current && !('error' in result)) setStats(result)
+    }).catch(() => {})
+    return () => { current = false }
+  }, [entry.path])
 
   return (
     <div
@@ -172,10 +123,7 @@ export function InfoModal({ entry, onClose, onTrash }: InfoModalProps) {
               <>
                 <DetailRow label="Modified" value={formatDate(stats.modified)} />
                 <DetailRow label="Created"  value={formatDate(stats.created)} />
-                <DetailRow
-                  label="Size"
-                  value={`${stats.sizeBytes.toLocaleString()} bytes`}
-                />
+                {!entry.isDir && <DetailRow label="File size" value={`${stats.sizeBytes.toLocaleString()} bytes`} />}
               </>
             ) : (
               <div className="px-4 py-3 flex items-center gap-2 text-xs text-zinc-600">
@@ -185,60 +133,9 @@ export function InfoModal({ entry, onClose, onTrash }: InfoModalProps) {
             )}
           </div>
 
-          {/* AI Analysis */}
-          <div>
-            <div className="flex items-center gap-2 mb-3">
-              <SparkleIcon />
-              <span className="text-xs font-medium text-zinc-400 uppercase tracking-wider">
-                AI Analysis
-              </span>
-              {model && (
-                <span className="ml-auto text-xs text-zinc-600 font-mono">{model}</span>
-              )}
-            </div>
-
-            <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4 min-h-[110px]">
-              {!analysis && !analysisError && (
-                <div className="flex items-center gap-2.5 text-sm text-zinc-500">
-                  <div className="w-4 h-4 rounded-full border-2 border-transparent border-t-violet-500 animate-spin shrink-0" />
-                  {model ? `Analyzing with ${model}…` : 'Connecting to Ollama…'}
-                </div>
-              )}
-
-              {analysisError && (
-                <p className="text-sm text-red-400/90 leading-relaxed">
-                  {ollamaErrorMessage(analysisError)}
-                </p>
-              )}
-
-              {visibleText && (
-                <p className="text-sm text-zinc-300 leading-relaxed whitespace-pre-wrap">
-                  {visibleText}
-                  {!analysisComplete && (
-                    <span className="inline-block w-0.5 h-3.5 bg-zinc-400/70 ml-0.5 align-middle animate-pulse" />
-                  )}
-                </p>
-              )}
-            </div>
-
-            {/* Recommendation badge */}
-            {recommendation && (
-              <div
-                className={[
-                  'mt-3 flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-sm font-medium border',
-                  recommendation === 'DELETE'
-                    ? 'bg-red-950/50 border-red-900/40 text-red-300'
-                    : 'bg-green-950/50 border-green-900/40 text-green-300'
-                ].join(' ')}
-              >
-                <span className="text-base leading-none">
-                  {recommendation === 'DELETE' ? '✗' : '✓'}
-                </span>
-                AI recommends:{' '}
-                <strong className="font-semibold">{recommendation}</strong>
-              </div>
-            )}
-          </div>
+          <LocalGuidance entry={entry} homeDir={home} scanComplete={false} />
+          {premium &&
+            <AnalysisSection key={entry.path} entry={entry} scanComplete={false} />}
         </div>
 
         {/* Footer actions */}

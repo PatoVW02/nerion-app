@@ -1,4 +1,19 @@
+import { resolveQuickFolderPath } from '../../shared/policy'
+import type { AppPlatform } from '../../shared/platform'
+import { isAbsoluteUiPath, isSameOrDescendantPath, normalizeUiPath, pathBasename } from './path'
 import type { ScanSummaryV1 } from '../types'
+
+export function quickScanRoots(folders: string[], home: string | null, platform: AppPlatform) {
+  const roots = new Map<string, { path: string; name: string }>()
+  for (const folder of folders) {
+    const path = resolveQuickFolderPath(folder, home, platform)
+    if (!path) continue
+    const key = normalizeUiPath(path)
+    if (!roots.has(key)) roots.set(key, { path, name: isAbsoluteUiPath(folder) ? pathBasename(folder) : folder })
+  }
+  const unique = [...roots.values()]
+  return unique.filter(r => !unique.some(other => r !== other && isSameOrDescendantPath(r.path, other.path)))
+}
 
 export type FileScanMode = 'quick' | 'deep'
 
@@ -27,15 +42,7 @@ export function scanCompletionWarning(summary: ScanSummaryV1): string | null {
   if (summary.cancelled) return CANCELLED_SCAN_WARNING
   if (summary.complete) return null
 
-  const details: string[] = []
-  if (summary.rootsCompleted < summary.rootsRequested) {
-    details.push(`${summary.rootsCompleted} of ${summary.rootsRequested} scan locations completed`)
-  }
-  if (summary.issueCount > 0) {
-    details.push(`${summary.issueCount} inaccessible ${summary.issueCount === 1 ? 'path' : 'paths'}`)
-  }
-
-  return details.length > 0
-    ? `Scan completed with limited results: ${details.join(' and ')}.`
-    : 'Scan completed with limited results. Some files or folders may be missing.'
+  if (summary.rootsCompleted < summary.rootsRequested)
+    return `Checked ${summary.rootsCompleted} of ${summary.rootsRequested} locations. Open the scan report for details.`
+  return 'Some items couldn’t be checked. Open the scan report for details.'
 }

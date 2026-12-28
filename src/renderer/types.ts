@@ -1,18 +1,24 @@
+import type { DownloadFinding, DownloadReport } from '../shared/downloads'
+import type { CacheReferences } from '../shared/cache-references'
+import type { CacheActivity, CacheActivityRequest } from '../shared/cache-activity'
+import type { AnalysisRequest, AnalysisResult } from '../shared/analysis'
 import type {
   DeleteBatchResult,
-  AiCapabilities,
   BackgroundScanRunOutcome,
   LeftoverGroup,
   LeftoverScanResult,
   LicenseSnapshot,
   PlatformAppearance,
   ScanEventV1,
+  ScanBatch,
   ScanIssue,
   ScanSummaryV1,
   SuspiciousFinding,
 } from '../shared/contracts'
 
-export type { AiCapabilities, BackgroundScanRunOutcome, DeleteBatchResult, LeftoverGroup, LeftoverScanResult, LicenseSnapshot, PlatformAppearance, ScanEventV1, ScanIssue, ScanSummaryV1, SuspiciousFinding }
+export type { BackgroundScanRunOutcome, DeleteBatchResult, LeftoverGroup, LeftoverScanResult, LicenseSnapshot, PlatformAppearance, ScanEventV1, ScanIssue, ScanSummaryV1, SuspiciousFinding }
+
+export interface DriveSpace { total: number; available: number }
 
 export interface DiskEntry {
   name: string
@@ -25,6 +31,7 @@ export interface DiskEntry {
   device?: string | null
   inode?: string | null
   hardlinkDuplicate?: boolean
+  latestChange?: number
 }
 
 export type ScanResult =
@@ -67,8 +74,9 @@ export interface NerionSettings {
   onboardingComplete: boolean
   showDevDependencies: boolean
   localPerformanceDiagnostics: boolean
-  /** 'cloud' = runtime-configured OpenAI; 'ollama' = local Ollama */
+  /** 'cloud' = Nerion Cloud AI; 'ollama' = local Ollama */
   aiMode: 'cloud' | 'ollama'
+  automaticAnalysis?: 'cloud' | 'ollama' | null
   /** Folder names (relative to ~/Library) included in Quick Scan mode. */
   quickScanFolders: string[]
   /** Absolute paths the user has added via the folder picker. */
@@ -116,31 +124,26 @@ declare global {
       // Scanner
       startScan: (path: string | string[]) => string
       cancelScan: () => void
-      onScanEvent: (cb: (event: ScanEventV1) => void) => () => void
+      onScanBatch: (cb: (batch: ScanBatch) => void) => () => void
       removeScanListeners: () => void
 
       // File operations
       openDirectory: () => Promise<string | null>
       revealInFileManager: (path: string) => Promise<void>
-      trashEntries: (paths: string[]) => Promise<DeleteBatchResult>
+      inspectDownloads: (paths: string[]) => Promise<DownloadReport>
+      previewCleanup: (paths: string[], checks: DownloadFinding[]) => Promise<import('../shared/contracts').CleanupPreview>
+      trashEntries: (paths: string[], reviewedMode: boolean, checks: DownloadFinding[]) => Promise<DeleteBatchResult>
       onTrashProgress: (cb: (data: { requestedPath: string; path: string; status: import('../shared/contracts').DeleteItemStatus; error?: string }) => void) => () => void
+      cacheReferences: (scanId: string) => Promise<CacheReferences | null>
+      cacheActivity: (request: CacheActivityRequest) => Promise<CacheActivity>
       getItemStats: (path: string) => Promise<ItemStats | { error: string }>
 
       // App leftover detection
       findAppLeftovers: () => Promise<LeftoverScanResult>
 
-      // Ollama AI
-      startOllamaAnalysis: (payload: {
-        path: string
-        name: string
-        isDir: boolean
-        sizeKB: number
-      }) => void
-      cancelOllamaAnalysis: () => void
-      onOllamaModel: (cb: (model: string) => void) => void
-      onOllamaToken: (cb: (token: string) => void) => void
-      onOllamaDone: (cb: (error: string | null) => void) => void
-      removeOllamaListeners: () => void
+      // Item info analysis
+      analyzeItem: (request: AnalysisRequest) => Promise<AnalysisResult>
+      cancelAnalysis: () => void
 
       // File system
       openExternal: (url: string) => Promise<void>
@@ -151,6 +154,7 @@ declare global {
       getPlatformAppearance: () => Promise<PlatformAppearance>
       onPlatformAppearanceChanged: (cb: (appearance: PlatformAppearance) => void) => () => void
       getHomeDir: () => Promise<string>
+      getDriveSpace: () => Promise<DriveSpace | null>
       getAppVersion: () => Promise<string>
       getAppArch: () => Promise<string>
       saveSettings: (settings: NerionSettings) => Promise<void>
@@ -192,11 +196,9 @@ declare global {
       onLicenseChanged: (cb: (snapshot: LicenseInfo) => void) => () => void
 
       // AI mode
-      getAiCapabilities: () => Promise<AiCapabilities>
-      configureCloudAi: (apiKey: string) => Promise<AiCapabilities>
-      removeCloudAiCredential: () => Promise<AiCapabilities>
+      cloudAiStatus: () => Promise<boolean>
       getAiMode: () => Promise<'cloud' | 'ollama'>
-      setAiMode: (mode: 'cloud' | 'ollama') => Promise<'cloud' | 'ollama'>
+      setAiMode: (mode: 'cloud' | 'ollama', enabled?: boolean) => Promise<'cloud' | 'ollama'>
     }
   }
 }

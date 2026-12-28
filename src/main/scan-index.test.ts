@@ -46,8 +46,8 @@ describe('verified scan index', () => {
     const root = path.join(testDirectory, 'root')
     const cachedEntry = entry(root, 'folder/file.bin')
 
-    await commitVerifiedScanIndex(root, [cachedEntry], null)
-    expect(await getVerifiedScanIndex(root)).toEqual([cachedEntry])
+    await commitVerifiedScanIndex(root, [cachedEntry], null, 1234)
+    expect(await getVerifiedScanIndex(root)).toEqual({entries: [cachedEntry], latestChange: 1234})
 
     invalidateScanIndexesForPaths([path.join(root, 'folder')])
     expect(await getVerifiedScanIndex(root)).toBeNull()

@@ -40,35 +40,24 @@ export function LicenseModal({ license, onClose, onUpgrade, onActivate, onDeacti
   }, [license?.active, replacing])
 
   async function handleActivate() {
+    if (loading) return
     const trimmed = key.trim()
     if (!trimmed) { setError('Please enter a license key'); return }
     setLoading(true)
     setError(null)
-    const result = await onActivate(trimmed)
-    setLoading(false)
-    if (result.ok) {
+    try {
+      const result = await onActivate(trimmed)
+      if (!result.ok) {
+        setError(result.error)
+        return
+      }
       setKey('')
       if (replacing || result.info.needsMonthlyCancellation) setReplacing(false)
       else onClose()
-    } else {
-      // Map raw API/network errors to user-friendly messages
-      const raw = result.error.toLowerCase()
-      if (
-        raw.includes('not found') ||
-        raw.includes('invalid') ||
-        raw.includes('does not exist') ||
-        raw.includes('key')
-      ) {
-        setError('Invalid license key. Please check your key and try again.')
-      } else if (raw.includes('already activated') || raw.includes('limit')) {
-        setError('This license has reached its activation limit. Deactivate it on another Mac first.')
-      } else if (raw.includes('expired') || raw.includes('suspend') || raw.includes('disabled')) {
-        setError('This license is no longer active. Please renew or contact support.')
-      } else if (raw.includes('network') || raw.includes('fetch') || raw.includes('econnrefused')) {
-        setError('Could not reach the license server. Check your internet connection and try again.')
-      } else {
-        setError('Invalid license key. Please check your key and try again.')
-      }
+    } catch {
+      setError('Nerion could not complete activation. Please try again.')
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -144,13 +133,13 @@ export function LicenseModal({ license, onClose, onUpgrade, onActivate, onDeacti
               <div className="rounded-lg border border-amber-500/25 bg-amber-500/[0.08] p-3">
                 <p className="text-[11px] font-medium text-amber-300">Cancel the previous monthly plan</p>
                 <p className="mt-1 text-[10px] leading-relaxed text-amber-300/70">
-                  Your Lifetime license is active. The old monthly subscription must still be cancelled in the billing portal.
+                  Your Lifetime license is active. Cancel your old monthly plan in Billing to stop future charges.
                 </p>
                 <button
                   onClick={() => window.electronAPI.openExternal(BILLING_PORTAL_URL)}
                   className="mt-2 text-[11px] text-amber-200 underline underline-offset-2 hover:text-white"
                 >
-                  Open billing portal
+                  Open billing
                 </button>
               </div>
             )}
@@ -178,7 +167,7 @@ export function LicenseModal({ license, onClose, onUpgrade, onActivate, onDeacti
               {deactivating ? 'Deactivating…' : 'Deactivate on this Mac'}
             </button>
             <p className="text-[11px] text-zinc-700 text-center">
-              Deactivating frees up an activation slot so you can use your license on another device.
+              Turn off this license here so you can use it on another device.
             </p>
           </div>
         ) : (
@@ -197,12 +186,13 @@ export function LicenseModal({ license, onClose, onUpgrade, onActivate, onDeacti
             )}
             {replacing && (
               <div className="rounded-lg border border-violet-500/20 bg-violet-500/[0.08] px-3 py-2 text-[11px] leading-relaxed text-violet-300/80">
-                Your current monthly license stays active unless the new Lifetime key validates successfully.
+                Your monthly license stays active until the new Lifetime key works.
               </div>
             )}
             <div>
               <input
                 ref={keyInputRef}
+                disabled={loading}
                 value={key}
                 onChange={(e) => { setKey(e.target.value); setError(null) }}
                 onKeyDown={(e) => e.key === 'Enter' && handleActivate()}

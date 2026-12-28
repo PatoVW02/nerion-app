@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
-import type { AiCapabilities, PlatformInfo } from '../types'
+import type { PlatformInfo } from '../types'
 
 type Step = 'notifications' | 'full-disk-access' | 'ai-choice' | 'ai-provider-choice' | 'ollama-install' | 'login'
 
 interface Props {
   onComplete: () => void
+  onSkip: () => void
 }
 
-export function OnboardingFlow({ onComplete }: Props) {
+export function OnboardingFlow({ onComplete, onSkip }: Props) {
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null)
   const [history, setHistory] = useState<Step[]>(['notifications'])
   const step = history[history.length - 1]
@@ -20,7 +21,6 @@ export function OnboardingFlow({ onComplete }: Props) {
   const [checkingOllama, setCheckingOllama] = useState(false)
   const [loginEnabled, setLoginEnabled] = useState(false)
   const [deleteImmediately, setDeleteImmediately] = useState(false)
-  const [aiCapabilities, setAiCapabilities] = useState<AiCapabilities>({ cloudAvailable: false, cloudSource: null, cloudConfigurable: false })
 
   function navigate(next: Step) {
     setHistory(h => [...h, next])
@@ -32,7 +32,6 @@ export function OnboardingFlow({ onComplete }: Props) {
 
   useEffect(() => {
     window.electronAPI.getPlatformInfo().then(setPlatformInfo).catch(() => {})
-    window.electronAPI.getAiCapabilities().then(setAiCapabilities).catch(() => {})
     window.electronAPI.checkNotificationPermission().then((granted) => {
       setNotifGranted(granted)
       setNotifDone(granted === true)
@@ -96,23 +95,21 @@ export function OnboardingFlow({ onComplete }: Props) {
   }
 
   function handleSkipAI() {
-    localStorage.setItem('nerion:aiHidden', 'true')
+    void window.electronAPI.getAiMode().then(mode => window.electronAPI.setAiMode(mode, false))
     navigate('login')
   }
 
   async function handleCloudModel() {
-    const mode = await window.electronAPI.setAiMode('cloud')
+    const mode = await window.electronAPI.setAiMode('cloud', true)
     if (mode !== 'cloud') return
-    localStorage.removeItem('nerion:aiHidden')
     navigate('login')
   }
 
   async function handleOllamaChoice() {
     setCheckingOllama(true)
-    await window.electronAPI.setAiMode('ollama')
+    await window.electronAPI.setAiMode('ollama', true)
     const status = await window.electronAPI.checkOllama()
     setCheckingOllama(false)
-    localStorage.removeItem('nerion:aiHidden')
     if (status.installed) {
       navigate('login')
     } else {
@@ -148,19 +145,19 @@ export function OnboardingFlow({ onComplete }: Props) {
       <div style={{ height: '52px' }} />
 
       <div
-        className="flex-1 flex flex-col items-center justify-center px-8"
+        className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center px-8 py-4"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >
-        <div className="w-full max-w-sm flex flex-col gap-8">
+        <div className="w-full max-w-sm flex flex-col gap-5 my-auto">
           {/* Wordmark */}
           <div className="flex flex-col items-center gap-1.5">
             <p className="text-2xl font-semibold tracking-tight text-zinc-100">Nerion</p>
-            <p className="text-sm text-zinc-500">Let's get you set up in four quick steps.</p>
+            <p className="text-sm text-zinc-400">Optional setup · You can change these in Settings.</p>
           </div>
 
           {/* ── Step 1: Notifications ── */}
           {step === 'notifications' && (
-            <StepCard
+            <StepCard onBack={onSkip}
               icon={
                 <svg className="w-6 h-6 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
@@ -168,7 +165,7 @@ export function OnboardingFlow({ onComplete }: Props) {
                 </svg>
               }
               title="Notifications"
-              description="Nerion can alert you when a background scan finds space you can reclaim. Clicking the notification takes you straight to the review screen."
+              description="Nerion can let you know when a scan finds space you could free up. Click the alert to review the files."
             >
               {notifDone ? (
                 <div className="flex flex-col gap-3">
@@ -231,7 +228,7 @@ export function OnboardingFlow({ onComplete }: Props) {
                 </svg>
               }
               title={platformInfo.fullDiskAccessLabel}
-              description="Nerion needs elevated file access to scan all folders and move files to the trash. Without it, some protected locations can't be cleaned and certain features won't work at full capacity."
+              description="Optional. Let Nerion scan more private app files. Your Mac may still block some folders. Nerion keeps protected items locked."
             >
               <div className="flex flex-col gap-2">
                 {window.electronAPI.isDev && (
@@ -294,7 +291,7 @@ export function OnboardingFlow({ onComplete }: Props) {
                 </svg>
               }
               title="AI-powered analysis"
-              description="Nerion can use a local AI model to explain what files are and whether they're safe to delete. Everything runs on your Mac — nothing leaves your device."
+              description="With Premium, open Info to see what an item does and what could happen if you remove it. Nerion can use text from up to five files to help explain it."
             >
               <div className="flex flex-col gap-2">
                 <button
@@ -324,19 +321,15 @@ export function OnboardingFlow({ onComplete }: Props) {
                 </svg>
               }
               title="Choose AI provider"
-              description={aiCapabilities.cloudAvailable
-                ? 'Choose the configured cloud service or run Ollama locally to keep analysis on your device.'
-                : 'Use Ollama for private file analysis that stays on your device.'}
+              description="Cloud AI sends the item’s location, file details and a little text from up to five files to Nerion and OpenAI when you open Info. Sensitive text may be included. Choose Ollama to keep everything on this device."
             >
               <div className="flex flex-col gap-2">
-                {aiCapabilities.cloudAvailable && (
-                  <button
-                    onClick={handleCloudModel}
-                    className="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-sm font-medium text-white transition-colors"
-                  >
-                    Cloud model
-                  </button>
-                )}
+                <button
+                  onClick={handleCloudModel}
+                  className="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-sm font-medium text-white transition-colors"
+                >
+                  Nerion Cloud AI · Included with Premium
+                </button>
                 <button
                   onClick={handleOllamaChoice}
                   disabled={checkingOllama}
@@ -362,7 +355,7 @@ export function OnboardingFlow({ onComplete }: Props) {
                 </svg>
               }
               title="Install Ollama"
-              description="AI analysis requires Ollama, a free tool that runs language models locally on your Mac. All processing stays on your device."
+              description="Ollama is a free app that runs AI on your Mac. Your files stay on this device."
             >
               <div className="flex flex-col gap-2">
                 <button
@@ -392,12 +385,12 @@ export function OnboardingFlow({ onComplete }: Props) {
                 </svg>
               }
               title="Startup and deletion"
-              description="Choose whether Nerion launches in the background at startup, and whether cleanups go to the Trash or are deleted immediately."
+              description="Choose whether Nerion starts with your Mac and whether to move files to the Trash or delete them right away."
             >
               <div className="flex flex-col gap-3">
                 {/* Toggle row */}
                 <button
-                  onClick={toggleLogin}
+                  onClick={toggleLogin} role="switch" aria-checked={loginEnabled}
                   className={[
                     'flex items-center justify-between gap-4 w-full px-4 py-3 rounded-xl border transition-colors',
                     loginEnabled
@@ -414,7 +407,7 @@ export function OnboardingFlow({ onComplete }: Props) {
                 </button>
 
                 <button
-                  onClick={toggleDeleteImmediately}
+                  onClick={toggleDeleteImmediately} role="switch" aria-checked={deleteImmediately}
                   className={[
                     'flex items-center justify-between gap-4 w-full px-4 py-3 rounded-xl border transition-colors',
                     deleteImmediately
@@ -439,7 +432,7 @@ export function OnboardingFlow({ onComplete }: Props) {
                   onClick={finish}
                   className="w-full py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm font-medium text-zinc-200 transition-colors"
                 >
-                  {loginEnabled ? 'Finish' : 'Skip for now'}
+                  Finish setup
                 </button>
               </div>
             </StepCard>
@@ -447,7 +440,7 @@ export function OnboardingFlow({ onComplete }: Props) {
 
           {/* Step dots */}
           <div className="flex items-center justify-center gap-1.5">
-            {[0, 1, 2, 3].map((i) => (
+            {[0, 1, 2, 3].filter(i => i !== 1 || platformInfo?.supportsFullDiskAccess).map((i) => (
               <div
                 key={i}
                 className={[

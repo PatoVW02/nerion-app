@@ -7,14 +7,14 @@ import { loadSettings, patchSettings } from './settings'
 import * as os from 'os'
 import {
   getDefaultQuickScanFolders,
-  isAppleMetadata,
-  isAutomaticCleanupRoot,
-  isCleanable as sharedIsCleanable,
-  isDevDependency as sharedIsDevDependency,
+  isDevDependency,
   resolveQuickFolderPath,
 } from '../shared/policy'
+import { inDownloads } from '../shared/downloads'
+import { createCleanupCollector } from '../shared/cleanup-candidates'
 import { getAppPlatform } from './platform'
-import { collapseOverlappingPaths, isSameOrDescendantPath, pathComparisonKey } from '../shared/path-utils'
+import { crossRootAccounting } from './scan-hardlinks'
+import { collapseOverlappingPaths } from '../shared/path-utils'
 import { getLicenseInfo } from './license'
 import type { BackgroundScanRunOutcome, ScanSummaryV1 } from '../shared/contracts'
 import { planBackgroundTimer, summarizeBackgroundScan } from './runtime-policy'
@@ -28,14 +28,6 @@ import {
   type BackgroundScanLease,
 } from './scan-coordination'
 import { scheduleScanIndexPersistence } from './scan-index'
-
-function isCleanableEntry(e: DiskEntry): boolean {
-  return sharedIsCleanable(e, getAppPlatform())
-}
-
-function isDevDependencyEntry(e: DiskEntry): boolean {
-  return sharedIsDevDependency(e, getAppPlatform())
-}
 
 function fmtKB(kb: number): string {
   if (kb >= 1024 * 1024) return `${(kb / 1024 / 1024).toFixed(1)} GB`
@@ -150,14 +142,18 @@ export function rebuildTrayMenu(): void {
   if (!tray) return
   const s = loadSettings()
   const { backgroundScan: bg } = s
-  const bgTotalKB = bg.lastScanResults.reduce((s, r) => s + r.sizeKB, 0)
+  // Older versions saved personal downloads in the tray's last result.
+  const home = os.homedir()
+  const platform = getAppPlatform()
+  const safeResults = bg.lastScanResults.filter(entry => !inDownloads(entry.path, home, platform))
+  const bgTotalKB = safeResults.reduce((s, r) => s + r.sizeKB, 0)
   const manualTs = s.lastManualScanTime ?? 0
   const bgTs = bg.lastScanTime ?? 0
   const cleanedTs = s.lastCleanedTime ?? 0
   // Hide background scan results when a manual scan has happened more recently —
   // those results are stale relative to what the user just scanned.
   const manualScanIsNewer = manualTs > bgTs
-  const hasResults = bg.lastScanResults.length > 0 && !manualScanIsNewer
+  const hasResults = safeResults.length > 0 && !manualScanIsNewer
   const backgroundScanIncomplete = bg.lastScanComplete === false && !manualScanIsNewer
 
   const items: Electron.MenuItemConstructorOptions[] = [
@@ -187,7 +183,7 @@ export function rebuildTrayMenu(): void {
   } else if (bg.lastScanTime) {
     items.push({
       label: backgroundScanIncomplete
-        ? `Last scan ${timeAgo(bg.lastScanTime)} · Incomplete${bg.lastScanIssueCount > 0 ? ` (${bg.lastScanIssueCount} issues)` : ''}`
+        ? `Last scan ${timeAgo(bg.lastScanTime)} · Partial results`
         : hasResults
           ? `Last scan ${timeAgo(bg.lastScanTime)} · Found ${fmtKB(bgTotalKB)}`
           : `Last scan ${timeAgo(bg.lastScanTime)} · Nothing found`,
@@ -216,7 +212,7 @@ export function rebuildTrayMenu(): void {
         const win = getMainWin()
         if (!win) return
         win.show(); win.focus()
-        win.webContents.send('bg-clean-requested', bg.lastScanResults)
+        win.webContents.send('bg-clean-requested', safeResults)
       }
     })
   }
@@ -254,8 +250,7 @@ function scanFolder(
   onEntry: (entry: DiskEntry) => void,
 ): Promise<ScanSummaryV1> {
   return new Promise((resolve) => {
-    const duplicateBytes: Array<{ path: string; bytes: number }> = []
-    const currentPlatform = getAppPlatform()
+    const account = crossRootAccounting(dirPath, getAppPlatform(), seenHardlinks)
     const scanId = `background-${Date.now()}-${Math.random().toString(36).slice(2)}`
     let cancelScan = (): void => {}
     cancelScan = scanDirectoryIndexedStreaming(
@@ -263,26 +258,7 @@ function scanFolder(
       { scanId, rootId: 'root-0', profile: 'background' },
       (event) => {
         if (event.event !== 'entry') return
-        if (!event.isDir && event.device && event.inode) {
-          const identity = `${event.device}:${event.inode}`
-          if (seenHardlinks.has(identity) && !event.hardlinkDuplicate) {
-            duplicateBytes.push({ path: event.path, bytes: event.allocatedBytes })
-            onEntry({ ...event, allocatedBytes: 0, sizeKB: 0, hardlinkDuplicate: true })
-            return
-          }
-          seenHardlinks.add(identity)
-        }
-        if (event.isDir) {
-          const adjustment = duplicateBytes
-            .filter((duplicate) => isSameOrDescendantPath(duplicate.path, event.path, currentPlatform))
-            .reduce((total, duplicate) => total + duplicate.bytes, 0)
-          if (adjustment > 0) {
-            const allocatedBytes = Math.max(0, event.allocatedBytes - adjustment)
-            onEntry({ ...event, allocatedBytes, sizeKB: Math.ceil(allocatedBytes / 1024) })
-            return
-          }
-        }
-        onEntry(event)
+        onEntry(account(event))
       },
       ({ summary }) => {
         detachBackgroundCancel(lease, cancelScan)
@@ -336,52 +312,23 @@ export async function runBackgroundScan(): Promise<BackgroundScanRunOutcome> {
     return 'no-targets'
   }
 
-  const allowedPrefixes = [...allowedPaths]
-  const downloadsParentKeys = new Set<string>()
-  const trashParentKeys = new Set<string>()
-  const automaticCleanupParentKeys = new Set<string>()
-  for (const p of allowedPaths) {
-    const leaf = p.split(/[\\/]/).pop()?.toLowerCase()
-    const key = pathComparisonKey(p, platform)
-    if (leaf === 'downloads') downloadsParentKeys.add(key)
-    if (leaf === '.trash' || leaf === '$recycle.bin') trashParentKeys.add(key)
-    if (isAutomaticCleanupRoot(p, platform, home)) automaticCleanupParentKeys.add(key)
-  }
-
   scanning = true
   rebuildTrayMenu()
 
   try {
-    const allCleanable: DiskEntry[] = []
+    const collector = createCleanupCollector(platform, home, scanPaths, null)
     const seenHardlinks = new Set<string>()
     const rootSummaries: ScanSummaryV1[] = []
 
-    const considerEntry = (entry: DiskEntry) => {
-      if (isAppleMetadata(entry, platform)) return
-      const isDev = isDevDependencyEntry(entry)
-      const lastSeparator = Math.max(entry.path.lastIndexOf('/'), entry.path.lastIndexOf('\\'))
-      const parentDir = lastSeparator === -1 ? '' : entry.path.slice(0, lastSeparator)
-      const parentKey = pathComparisonKey(parentDir, platform)
-      const isDownloadsItem = downloadsParentKeys.has(parentKey) && entry.sizeKB > 0
-      const isTrashItem = trashParentKeys.has(parentKey) && entry.sizeKB > 0
-      const isAutomaticCleanupItem = automaticCleanupParentKeys.has(parentKey) && entry.sizeKB > 0
-
-      if (!isDev && !isDownloadsItem && !isTrashItem && !isAutomaticCleanupItem) {
-        const inAllowedPath = allowedPrefixes.some((p) => isSameOrDescendantPath(entry.path, p, platform))
-        if (!inAllowedPath) return
-      }
-
-      if (isCleanableEntry(entry) || isDev || isDownloadsItem || isTrashItem || isAutomaticCleanupItem) {
-        allCleanable.push(entry)
-      }
-    }
-
     for (const scanPath of dedupedScanPaths) {
-      const summary = await scanFolder(scanPath, seenHardlinks, lease, considerEntry)
+      const summary = await scanFolder(scanPath, seenHardlinks, lease, collector.consider)
       if (quitting || !isBackgroundScanActive(lease)) return 'cancelled'
       rootSummaries.push(summary)
     }
 
+    // Manual review candidates never enter tray cleanup, even through a parent.
+    const allCleanable = [...collector.finish().allCleanable.values()].filter(entry =>
+      !isDevDependency(entry, platform) && !inDownloads(entry.path, home, platform))
     const totalKB = allCleanable.reduce((s, e) => s + e.sizeKB, 0)
     const outcome = summarizeBackgroundScan(rootSummaries, dedupedScanPaths.length)
     scheduleScanIndexPersistence(5_000)
@@ -400,9 +347,7 @@ export async function runBackgroundScan(): Promise<BackgroundScanRunOutcome> {
       if (Notification.isSupported()) {
         const note = new Notification({
           title: 'Nerion — Scan Incomplete',
-          body: outcome.issueCount > 0
-            ? `${outcome.issueCount} scan ${outcome.issueCount === 1 ? 'issue was' : 'issues were'} reported. Open Nerion to review partial results.`
-            : (outcome.error ?? 'Some locations could not be scanned.'),
+          body: outcome.error ?? 'Some folders couldn’t be checked. Open Nerion to see the results.',
         })
         note.on('click', () => {
           const win = getMainWin()

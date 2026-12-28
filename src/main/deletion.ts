@@ -1,3 +1,4 @@
+import { inspectRemovalTarget, ProtectedTarget, validCleanupPath } from './removal-guard'
 import { shell } from 'electron'
 import { promises as fsp } from 'node:fs'
 import * as os from 'node:os'
@@ -19,6 +20,7 @@ export interface DeleteOptions {
   premium: boolean
   remainingQuota: number
   onProgress?: (progress: DeleteProgress) => void
+  beforeRemove?: (path: string) => Promise<void>
   /** Test/embedding overrides; production defaults to the running OS and user home. */
   platform?: AppPlatform
   homeDir?: string
@@ -28,16 +30,16 @@ function platform(): AppPlatform {
   return process.platform === 'win32' ? 'windows' : 'macos'
 }
 
-export function isAlreadyInTrash(itemPath: string, currentPlatform: AppPlatform): boolean {
+export function isAlreadyInTrash(itemPath: string, currentPlatform: AppPlatform, home = os.homedir()): boolean {
   const key = pathComparisonKey(itemPath, currentPlatform)
   // Only the real drive-root Recycle Bin has permanent-delete semantics. An
   // ordinary folder named "$Recycle.Bin" must still go through shell trash.
   if (currentPlatform === 'windows') return /^[a-z]:\\\$recycle\.bin(?:\\|$)/i.test(key)
-  const trash = pathComparisonKey(path.join(os.homedir(), '.Trash'), currentPlatform)
+  const trash = pathComparisonKey(path.join(home, '.Trash'), currentPlatform)
   return isSameOrDescendantPath(key, trash, currentPlatform)
 }
 
-function allocatedBytesForStats(
+export function allocatedBytesForStats(
   stats: Awaited<ReturnType<typeof fsp.lstat>>,
   currentPlatform: AppPlatform,
 ): number {
@@ -48,11 +50,15 @@ function allocatedBytesForStats(
   return typeof stats.blocks === 'number' ? stats.blocks * 512 : Number(stats.size)
 }
 
-async function allocatedBytes(itemPath: string, currentPlatform: AppPlatform, seen = new Set<string>()): Promise<number> {
+async function allocatedBytes(itemPath: string, currentPlatform: AppPlatform, home: string, device: number, seen = new Set<string>()): Promise<number> {
   const hardLinks = new Map<string, { bytes: number; linkCount: number; occurrences: number }>()
 
   const walk = async (currentPath: string): Promise<number> => {
     const stats = await fsp.lstat(currentPath)
+    if (stats.dev !== device || currentPath.includes('\ufffd') ||
+        (currentPath !== itemPath && isCriticalPath(currentPath, currentPlatform, home))) {
+      throw new ProtectedTarget('Nerion couldn’t check every item in this folder, or one is protected.')
+    }
     if (stats.isSymbolicLink()) return 0
     // On Unix a valid zero block count represents a sparse/unallocated file.
     // Falling back to logical size there would overstate reclaimed disk space.
@@ -69,16 +75,12 @@ async function allocatedBytes(itemPath: string, currentPlatform: AppPlatform, se
       else hardLinks.set(identity, { bytes: ownBytes, linkCount: stats.nlink, occurrences: 1 })
       return 0
     }
-    if (!stats.isDirectory()) return ownBytes
+    if (!stats.isDirectory()) throw new ProtectedTarget('Folder contains a special system file.')
 
     let total = ownBytes
     const children = await fsp.readdir(currentPath)
     for (const child of children) {
-      try {
-        total += await walk(path.join(currentPath, child))
-      } catch {
-        // Deletion will report the inaccessible child separately when applicable.
-      }
+      total += await walk(path.join(currentPath, child))
     }
     return total
   }
@@ -105,31 +107,23 @@ function isMissing(error: unknown): boolean {
   return code === 'ENOENT' || /does(?:n't| not) exist|no such file/i.test(message)
 }
 
-function expectedResolvedPath(itemPath: string, currentPlatform: AppPlatform): string {
-  // macOS exposes /tmp as the stable public alias for /private/tmp. Treat that
-  // operating-system alias as canonical while rejecting other ancestor links.
-  if (currentPlatform === 'macos' && (itemPath === '/tmp' || itemPath.startsWith('/tmp/'))) {
-    return `/private${itemPath}`
-  }
-  return itemPath
-}
-
 async function removeOne(
   itemPath: string,
   immediate: boolean,
   currentPlatform: AppPlatform,
+  home: string,
   seenHardLinks: Set<string>,
+  beforeRemove: DeleteOptions['beforeRemove'],
 ): Promise<{ operation: DeleteChildOperation; bytes: number }> {
-  let bytes = 0
   try {
-    bytes = await allocatedBytes(itemPath, currentPlatform, seenHardLinks)
-  } catch (error) {
-    if (isMissing(error)) {
-      return { operation: { path: itemPath, status: 'already-missing', error: null }, bytes: 0 }
+    const before = await inspectRemovalTarget(itemPath, currentPlatform, home)
+    const bytes = await allocatedBytes(itemPath, currentPlatform, home, before.dev, seenHardLinks)
+      .catch(() => { throw new ProtectedTarget('Cannot check every item in this folder. Scan again.') })
+    if (beforeRemove) await beforeRemove(itemPath)
+    const after = await inspectRemovalTarget(itemPath, currentPlatform, home)
+    if (before.dev !== after.dev || before.ino !== after.ino || before.ctimeMs !== after.ctimeMs) {
+      throw new ProtectedTarget('Item changed during review. Scan again.')
     }
-  }
-
-  try {
     if (immediate) await fsp.rm(itemPath, { recursive: true, force: false })
     else await shell.trashItem(itemPath)
     return {
@@ -201,7 +195,7 @@ export async function deleteRequestedPaths(requestedPaths: string[], options: De
     }
 
     const contentOnly = isContentOnlyProtectedRoot(requestedPath, currentPlatform, home)
-    if (isCriticalPath(requestedPath, currentPlatform, home) && !contentOnly) {
+    if (!validCleanupPath(requestedPath, currentPlatform) || (isCriticalPath(requestedPath, currentPlatform, home) && !contentOnly)) {
       const result = skippedResult(requestedPath, 'protected', 'Protected paths cannot be deleted.')
       results.push(result)
       options.onProgress?.({ requestedPath, path: requestedPath, status: result.status, error: result.error ?? undefined })
@@ -209,41 +203,12 @@ export async function deleteRequestedPaths(requestedPaths: string[], options: De
     }
 
     try {
-      const requestStats = await fsp.lstat(requestedPath)
-      if (contentOnly && requestStats.isSymbolicLink()) {
-        const result = skippedResult(requestedPath, 'protected', 'Protected content roots cannot cross a symlink boundary.')
-        results.push(result)
-        options.onProgress?.({ requestedPath, path: requestedPath, status: 'protected', error: result.error ?? undefined })
-        continue
-      }
-      if (!requestStats.isSymbolicLink()) {
-        const resolvedPath = await fsp.realpath(requestedPath)
-        const expectedPath = expectedResolvedPath(requestedPath, currentPlatform)
-        const isExpectedSystemAlias = currentPlatform === 'macos'
-          && (requestedPath === '/tmp' || requestedPath.startsWith('/tmp/'))
-          && pathComparisonKey(resolvedPath, currentPlatform) === pathComparisonKey(expectedPath, currentPlatform)
-        if (
-          isCriticalPath(resolvedPath, currentPlatform, home)
-          && !isContentOnlyProtectedRoot(resolvedPath, currentPlatform, home)
-          && !isExpectedSystemAlias
-        ) {
-          const result = skippedResult(requestedPath, 'protected', `Resolved path is protected: ${resolvedPath}`)
-          results.push(result)
-          options.onProgress?.({ requestedPath, path: resolvedPath, status: 'protected', error: result.error ?? undefined })
-          continue
-        }
-        if (pathComparisonKey(resolvedPath, currentPlatform) !== pathComparisonKey(expectedPath, currentPlatform)) {
-          const result = skippedResult(requestedPath, 'protected', `Path crosses a symlink or junction boundary: ${resolvedPath}`)
-          results.push(result)
-          options.onProgress?.({ requestedPath, path: resolvedPath, status: 'protected', error: result.error ?? undefined })
-          continue
-        }
-      }
+      await inspectRemovalTarget(requestedPath, currentPlatform, home, contentOnly)
     } catch (error) {
       if (!isMissing(error)) {
-        const result = skippedResult(requestedPath, 'failed', errorMessage(error))
-        results.push(result)
-        options.onProgress?.({ requestedPath, path: requestedPath, status: 'failed', error: result.error ?? undefined })
+        const status = error instanceof ProtectedTarget ? 'protected' : 'failed'
+        results.push(skippedResult(requestedPath, status, errorMessage(error)))
+        options.onProgress?.({ requestedPath, path: requestedPath, status, error: errorMessage(error) })
         continue
       }
     }
@@ -271,8 +236,8 @@ export async function deleteRequestedPaths(requestedPaths: string[], options: De
     let reclaimedBytes = 0
     let movedToTrashBytes = 0
     for (const target of targets) {
-      const immediate = options.deleteImmediately || isAlreadyInTrash(target, currentPlatform)
-      const { operation, bytes } = await removeOne(target, immediate, currentPlatform, seenHardLinks)
+      const immediate = options.deleteImmediately || isAlreadyInTrash(target, currentPlatform, home)
+      const { operation, bytes } = await removeOne(target, immediate, currentPlatform, home, seenHardLinks, options.beforeRemove)
       operations.push(operation)
       if (operation.status === 'permanently-removed') reclaimedBytes += bytes
       if (operation.status === 'moved-to-trash') movedToTrashBytes += bytes

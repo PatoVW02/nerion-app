@@ -3,81 +3,81 @@
     {
       "version": "1.5.2",
       "date": "July 2026",
-      "description": "Nerion 1.5.2 makes repeat scans dramatically lighter, keeps very large folders responsive, and gives Settings a focused full-page workspace.",
+      "description": "Repeat scans use less memory, large folders open faster and Settings has its own screen.",
       "items": [
         {
           "icon": "Zap",
           "title": "Faster Repeat Scans",
-          "description": "Unchanged folders can reuse a private on-device scan index. macOS change history and live filesystem monitoring automatically send changed or uncertain locations back through a complete scan."
+          "description": "Nerion can reuse results for folders that haven’t changed. On Mac, it scans a folder again if it changed or Nerion can’t tell."
         },
         {
           "icon": "ListChecks",
-          "title": "Responsive Large Folders",
-          "description": "Nerion now renders only visible file rows, limits the treemap to meaningful blocks, and loads dates on demand so folders with thousands of items remain smooth."
+          "title": "Smoother scrolling",
+          "description": "Nerion only draws the rows you can see. It groups small items on the map and loads dates when you need them."
         },
         {
           "icon": "Monitor",
-          "title": "Focused Settings",
-          "description": "Settings now uses the same dark workspace as the scan view without showing or exposing the previous screen underneath."
+          "title": "Full-screen settings",
+          "description": "Settings fills the window and keeps your scan results out of sight."
         },
         {
           "icon": "Shield",
-          "title": "Private Performance Diagnostics",
-          "description": "An optional local-only diagnostic records scan timing, item counts, and index usage without file names or paths, and is erased when disabled."
+          "title": "Scan speed details",
+          "description": "You can save scan times, item counts and how often Nerion uses past results. This stays on your device and leaves out names and paths. Turning it off clears the records."
         }
       ]
     },
     {
       "version": "1.5.1",
       "date": "July 2026",
-      "description": "Nerion 1.5.1 makes large scans gentler on your computer, adds a secure OpenAI option alongside Ollama, and gives background cleanup and app-leftover review more precise results.",
+      "description": "Large scans leave more room for other apps. You can also use OpenAI or Ollama and review files left behind by old apps.",
       "items": [
         {
           "icon": "Cloud",
           "title": "OpenAI or Local Ollama",
-          "description": "Paid users can choose fully local Ollama or connect an OpenAI API key protected by the operating system. Cloud analysis sends item details only—never the file itself."
+          "description": "Version 1.5.1 added Cloud AI alongside Ollama. That version used file details only and didn’t read file contents."
         },
         {
           "icon": "Zap",
           "title": "Smoother Large Scans",
-          "description": "Scans now yield disk and CPU time to the rest of your computer, process locations in a controlled order, and update the interface in efficient batches."
+          "description": "Nerion gives other apps more time to use your computer while a scan runs."
         },
         {
           "icon": "Clock",
           "title": "Smarter Background Scanning",
-          "description": "Scheduled scans run at a quieter system priority, avoid competing with an active scan, and correctly collect configured cache, log, and temporary-file results."
+          "description": "Scheduled scans wait for a scan you started and check the temporary files, logs and caches you chose."
         },
         {
           "icon": "PackageSearch",
-          "title": "Confident Leftover Cleanup",
-          "description": "Only high-confidence remnants from apps that are no longer installed can be selected. Ambiguous and system-level items stay visible for review without being offered for deletion."
+          "title": "Files left by old apps",
+          "description": "You can select files when Nerion can link them to an app you removed. System files and anything uncertain stay locked."
         }
       ]
     },
     {
       "version": "1.5.0",
       "date": "July 2026",
-      "description": "Meet a cleaner, more capable Nerion with local background-item review, smarter app-leftover recommendations, and a new glass interface across macOS and Windows.",
+      "description": "Check what starts automatically, review files left by old apps and try the new look on Mac and Windows.",
       "items": [
         {
           "icon": "ShieldCheck",
           "title": "Local Security Review",
-          "description": "Paid users can review unfamiliar startup items and high-signal disguised executables alongside a normal file scan. Analysis stays on your device and every finding explains why it deserves a look."
+          "description": "Premium users can check which programs start automatically and spot programs that look like documents. Nerion checks these on your device and explains what to look for."
         },
         {
           "icon": "PackageSearch",
           "title": "Smarter App Leftovers",
-          "description": "Nerion now groups related files from uninstalled apps, includes small leftovers, and separates confident recommendations from items that deserve a manual review."
+          "description": "Nerion groups files by the app that left them behind and shows which ones need a closer look."
         },
         {
           "icon": "Sparkles",
-          "title": "A New Glass Interface",
-          "description": "Enjoy a refined translucent design with macOS vibrancy, Windows Mica, clearer panels, and automatic opaque fallbacks for reduced-transparency and high-contrast preferences."
+          "title": "A new look",
+          "description": "Panels now let some of the background show through. They stay solid if you turn on high contrast or reduce transparency."
         },
         {
           "icon": "ListChecks",
           "title": "Clearer Cleanup Review",
-          "description": "Cleanup results now stay tied to the files and folders you selected, with clear moved-to-trash, removed, protected, skipped, and failed outcomes before you move on."
+          "description": "After cleanup, you can see which items went to the Trash, which were deleted, which stayed protected and which Nerion skipped or couldn’t remove."
         }
       ]
     },
@@ -89,12 +89,12 @@
         {
           "icon": "Folder",
           "title": "Safer Windows Quick Scan",
-          "description": "Quick Scan no longer fails just because one Windows scan root is unreadable. Nerion now keeps the successful scan results instead of aborting the whole scan."
+          "description": "If Windows blocks a folder, Quick Scan still shows results from the folders it could read."
         },
         {
           "icon": "Shield",
-          "title": "Better Default Scan Roots",
-          "description": "The Windows default quick scan folders are now more conservative, reducing first-run scan failures caused by protected locations like Recycle Bin."
+          "title": "A better starting point",
+          "description": "Quick Scan on Windows now skips protected folders like the Recycle Bin by default."
         }
       ]
     },
@@ -106,12 +106,12 @@
         {
           "icon": "Folder",
           "title": "Safer Windows Quick Scan",
-          "description": "Quick Scan no longer fails just because one Windows scan root is unreadable. Nerion now keeps the successful scan results instead of aborting the whole scan."
+          "description": "If Windows blocks a folder, Quick Scan still shows results from the folders it could read."
         },
         {
           "icon": "Shield",
-          "title": "Better Default Scan Roots",
-          "description": "The Windows default quick scan folders are now more conservative, reducing first-run scan failures caused by protected locations like Recycle Bin."
+          "title": "A better starting point",
+          "description": "Quick Scan on Windows now skips protected folders like the Recycle Bin by default."
         }
       ]
     },
@@ -122,30 +122,30 @@
       "items": [
         {
           "icon": "Folder",
-          "title": "Windows Scan Reliability",
-          "description": "Nerion now passes Windows scan paths in a safer format and handles Windows folder reads more reliably."
+          "title": "More reliable scans on Windows",
+          "description": "Nerion handles more Windows folder names correctly when it scans."
         },
         {
           "icon": "AlertTriangle",
           "title": "Clearer Scan Errors",
-          "description": "If a Windows scan fails, Nerion now shows a real scan error instead of falling back to a misleading empty folder screen."
+          "description": "If a scan fails, Nerion explains what went wrong. An error used to look like an empty folder."
         }
       ]
     },
     {
       "version": "1.4.4",
       "date": "April 2026",
-      "description": "This update focuses on fixing the remaining Windows scan issue.",
+      "description": "This update fixes a problem with scans on Windows.",
       "items": [
         {
           "icon": "Folder",
           "title": "Empty Folder Fix",
-          "description": "Windows scans now match folder paths more reliably, fixing cases where Quick Scan or Deep Scan could incorrectly show an empty folder screen."
+          "description": "Quick Scan and Deep Scan now find files in Windows folders that looked empty by mistake."
         },
         {
           "icon": "Zap",
-          "title": "Scanner Parsing Cleanup",
-          "description": "We also tightened the native scan parsing path so Windows results are handled more consistently from the scanner to the UI."
+          "title": "More reliable results",
+          "description": "Nerion now reads and shows scan results more reliably on Windows."
         }
       ]
     },
@@ -157,17 +157,17 @@
         {
           "icon": "Folder",
           "title": "Windows Scan Fixes",
-          "description": "Quick Scan and Deep Scan now build Windows folder trees more reliably instead of showing empty results right after scanning."
+          "description": "Quick Scan and Deep Scan now show files in folders that used to look empty after a scan."
         },
         {
           "icon": "Download",
           "title": "Windows Updater Fix",
-          "description": "The updater now looks for the correct Windows release metadata, so checking for updates should work properly on Windows."
+          "description": "Nerion now checks the right update information on Windows."
         },
         {
           "icon": "Monitor",
-          "title": "Tray Close Behavior",
-          "description": "Closing the app window on Windows now keeps Nerion running in the system tray when tray mode is enabled."
+          "title": "Closing the window",
+          "description": "If you turn on tray mode, Nerion stays in the Windows system tray when you close the window."
         }
       ]
     },
@@ -179,7 +179,7 @@
         {
           "icon": "Zap",
           "title": "Windows Scan Fixes",
-          "description": "Quick Scan now correctly builds and displays Windows folders instead of showing empty results right after scanning."
+          "description": "Quick Scan now shows files in Windows folders that used to look empty after a scan."
         },
         {
           "icon": "Sparkles",
@@ -196,12 +196,12 @@
         {
           "icon": "Shield",
           "title": "Windows Support",
-          "description": "Nerion is now available on Windows, bringing all the powerful features you love on macOS to your Windows PC."
+          "description": "You can now use Nerion on a Windows PC."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
@@ -213,205 +213,205 @@
         {
           "icon": "Shield",
           "title": "Windows Support",
-          "description": "Nerion is now available on Windows, bringing all the powerful features you love on macOS to your Windows PC."
+          "description": "You can now use Nerion on a Windows PC."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
     {
       "version": "1.3.2",
       "date": "April 2026",
-      "description": "This update adds faster cleanup controls, smarter Smart Clean recommendations, and clearer protection for important folders.",
+      "description": "You can now skip the Trash, check what’s in it and see which folders Nerion protects.",
       "items": [
         {
           "icon": "Trash",
-          "title": "Instantly Delete Items",
-          "description": "You can now delete files and folders instantly from the app, without the need to send them to the trash. Just open settings and toggle 'Delete items immediately' to enable this feature."
+          "title": "Skip the Trash",
+          "description": "Turn on “Delete items immediately” in Settings to skip the Trash. Files you delete this way can’t be put back from the Trash."
         },
         {
           "icon": "Sparkles",
           "title": "Trash in Smart Clean",
-          "description": "Smart Clean can now detect Trash contents, recommend them automatically, and include Trash in Quick Scan so it's easier to clear space in one pass."
+          "description": "Quick Scan can check what’s in the Trash. Smart Clean can include it in your review."
         },
         {
           "icon": "Shield",
-          "title": "Protected Folder Indicators",
-          "description": "Important macOS folders now show a clear Protected badge in the block view, list view, Smart Clean, and review screen so it's easier to understand what should stay untouched."
+          "title": "Protected folders",
+          "description": "A Protected label marks important macOS folders on the map, in the list, in Smart Clean and in Review."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
     {
       "version": "1.3.1",
       "date": "April 2026",
-      "description": "This update adds faster cleanup controls, smarter Smart Clean recommendations, and clearer protection for important folders.",
+      "description": "You can now skip the Trash, check what’s in it and see which folders Nerion protects.",
       "items": [
         {
           "icon": "Trash",
-          "title": "Instantly Delete Items",
-          "description": "You can now delete files and folders instantly from the app, without the need to send them to the trash. Just open settings and toggle 'Delete items immediately' to enable this feature."
+          "title": "Skip the Trash",
+          "description": "Turn on “Delete items immediately” in Settings to skip the Trash. Files you delete this way can’t be put back from the Trash."
         },
         {
           "icon": "Sparkles",
           "title": "Trash in Smart Clean",
-          "description": "Smart Clean can now detect Trash contents, recommend them automatically, and include Trash in Quick Scan so it's easier to clear space in one pass."
+          "description": "Quick Scan can check what’s in the Trash. Smart Clean can include it in your review."
         },
         {
           "icon": "Shield",
-          "title": "Protected Folder Indicators",
-          "description": "Important macOS folders now show a clear Protected badge in the block view, list view, Smart Clean, and review screen so it's easier to understand what should stay untouched."
+          "title": "Protected folders",
+          "description": "A Protected label marks important macOS folders on the map, in the list, in Smart Clean and in Review."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
     {
       "version": "1.3.0",
       "date": "April 2026",
-      "description": "This update adds faster cleanup controls, smarter Smart Clean recommendations, and clearer protection for important folders.",
+      "description": "You can now skip the Trash, check what’s in it and see which folders Nerion protects.",
       "items": [
         {
           "icon": "Trash",
-          "title": "Instantly Delete Items",
-          "description": "You can now delete files and folders instantly from the app, without the need to send them to the trash. Just open settings and toggle 'Delete items immediately' to enable this feature."
+          "title": "Skip the Trash",
+          "description": "Turn on “Delete items immediately” in Settings to skip the Trash. Files you delete this way can’t be put back from the Trash."
         },
         {
           "icon": "Sparkles",
           "title": "Trash in Smart Clean",
-          "description": "Smart Clean can now detect Trash contents, recommend them automatically, and include Trash in Quick Scan so it's easier to clear space in one pass."
+          "description": "Quick Scan can check what’s in the Trash. Smart Clean can include it in your review."
         },
         {
           "icon": "Shield",
-          "title": "Protected Folder Indicators",
-          "description": "Important macOS folders now show a clear Protected badge in the block view, list view, Smart Clean, and review screen so it's easier to understand what should stay untouched."
+          "title": "Protected folders",
+          "description": "A Protected label marks important macOS folders on the map, in the list, in Smart Clean and in Review."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
     {
       "version": "1.2.5",
       "date": "April 2026",
-      "description": "This update brings cloud-powered AI analysis and a handful of polish fixes to the menu bar and scan engine.",
+      "description": "This update adds Cloud AI and fixes a few problems with scans and the menu bar.",
       "items": [
         {
           "icon": "Cloud",
           "title": "Cloud AI Analysis",
-          "description": "AI-powered insights on every file now work out of the box, no Ollama required. Local AI is still available as an opt-in in Settings → AI."
+          "description": "Cloud AI can explain files without installing Ollama. Choose Ollama in Settings → AI if you prefer to run AI on this device."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
     {
       "version": "1.2.43",
       "date": "April 2026",
-      "description": "This update brings cloud-powered AI analysis and a handful of polish fixes to the menu bar and scan engine.",
+      "description": "This update adds Cloud AI and fixes a few problems with scans and the menu bar.",
       "items": [
         {
           "icon": "Cloud",
           "title": "Cloud AI Analysis",
-          "description": "AI-powered insights on every file now work out of the box, no Ollama required. Local AI is still available as an opt-in in Settings → AI."
+          "description": "Cloud AI can explain files without installing Ollama. Choose Ollama in Settings → AI if you prefer to run AI on this device."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
     {
       "version": "1.2.42",
       "date": "April 2026",
-      "description": "This update brings cloud-powered AI analysis and a handful of polish fixes to the menu bar and scan engine.",
+      "description": "This update adds Cloud AI and fixes a few problems with scans and the menu bar.",
       "items": [
         {
           "icon": "Cloud",
           "title": "Cloud AI Analysis",
-          "description": "AI-powered insights on every file now work out of the box, no Ollama required. Local AI is still available as an opt-in in Settings → AI."
+          "description": "Cloud AI can explain files without installing Ollama. Choose Ollama in Settings → AI if you prefer to run AI on this device."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
     {
       "version": "1.2.41",
       "date": "April 2026",
-      "description": "This update brings cloud-powered AI analysis and a handful of polish fixes to the menu bar and scan engine.",
+      "description": "This update adds Cloud AI and fixes a few problems with scans and the menu bar.",
       "items": [
         {
           "icon": "Cloud",
           "title": "Cloud AI Analysis",
-          "description": "AI-powered insights on every file now work out of the box, no Ollama required. Local AI is still available as an opt-in in Settings → AI."
+          "description": "Cloud AI can explain files without installing Ollama. Choose Ollama in Settings → AI if you prefer to run AI on this device."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
     {
       "version": "1.2.4",
       "date": "April 2026",
-      "description": "This update brings cloud-powered AI analysis, tighter license security, and a handful of polish fixes to the menu bar and scan engine.",
+      "description": "This update adds Cloud AI, improves license checks and fixes a few problems with scans and the menu bar.",
       "items": [
         {
           "icon": "Cloud",
           "title": "Cloud AI Analysis",
-          "description": "AI-powered insights on every file now work out of the box, no Ollama required. Local AI is still available as an opt-in in Settings → AI."
+          "description": "Cloud AI can explain files without installing Ollama. Choose Ollama in Settings → AI if you prefer to run AI on this device."
         },
         {
           "icon": "Clock",
-          "title": "Accurate Menu Bar Timestamps",
-          "description": "The \"last scan\" time in the menu bar now refreshes every minute, so it never shows a stale \"just now\" after hours have passed."
+          "title": "Time since your last scan",
+          "description": "The menu bar now updates the time of your last scan every minute."
         },
         {
           "icon": "Sparkles",
-          "title": "What's New Changelog",
-          "description": "Stay up to date with the latest features and improvements in Nerion by checking out the What's New section."
+          "title": "What’s New",
+          "description": "Open What’s New to see recent changes to Nerion."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     },
     {
       "version": "1.2.1",
       "date": "April 2026",
-      "description": "This update brings cloud-powered AI analysis, tighter license security, and a handful of polish fixes to the menu bar and scan engine.",
+      "description": "This update adds Cloud AI, improves license checks and fixes a few problems with scans and the menu bar.",
       "items": [
         {
           "icon": "Cloud",
           "title": "Cloud AI Analysis",
-          "description": "AI-powered insights on every file now work out of the box, no Ollama required. Local AI is still available as an opt-in in Settings → AI."
+          "description": "Cloud AI can explain files without installing Ollama. Choose Ollama in Settings → AI if you prefer to run AI on this device."
         },
         {
           "icon": "Zap",
-          "title": "Bug Fixes & Polish",
-          "description": "We've squashed some bugs and made various small improvements to make your experience smoother and more enjoyable."
+          "title": "Small fixes",
+          "description": "We fixed a few problems to help Nerion run smoothly."
         }
       ]
     }

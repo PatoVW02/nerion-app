@@ -1,108 +1,48 @@
-import { app, net, safeStorage } from 'electron'
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import * as path from 'node:path'
+import { CLOUD_AI_ENDPOINT } from './ai-config'
+import { OPENAI_MODEL } from '../shared/analysis'
+import { AnalysisInputError } from './analysis-files'
 
-interface CloudCredentialEnvelope {
-  schemaVersion: 1
-  encrypted: string
-}
+type Fetcher = (url: string, init: RequestInit) => Promise<Response>
+export interface CloudAuthorization { licenseKey: string; instanceId: string }
 
-const OPENAI_MODEL = 'gpt-5-mini'
-const OPENAI_MODEL_URL = `https://api.openai.com/v1/models/${OPENAI_MODEL}`
-
-function credentialPath(): string {
-  return path.join(app.getPath('userData'), 'cloud-ai.json')
-}
-
-function parseEnvelope(value: unknown): CloudCredentialEnvelope | null {
-  if (!value || typeof value !== 'object') return null
-  const envelope = value as Partial<CloudCredentialEnvelope>
-  return envelope.schemaVersion === 1 && typeof envelope.encrypted === 'string' && envelope.encrypted.length > 0
-    ? { schemaVersion: 1, encrypted: envelope.encrypted }
-    : null
-}
-
-function normalizeApiKey(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const key = value.trim()
-  if (key.length < 20 || key.length > 512 || /\s|\0/.test(key)) return null
-  return key
-}
-
-export function canConfigureCloudAi(): boolean {
+export async function checkCloudService(fetcher: Fetcher, signal?: AbortSignal): Promise<boolean> {
   try {
-    return safeStorage.isEncryptionAvailable()
-  } catch {
-    return false
-  }
-}
-
-export function loadCloudAiKey(): string | null {
-  if (!canConfigureCloudAi()) return null
-  try {
-    const envelope = parseEnvelope(JSON.parse(readFileSync(credentialPath(), 'utf8')))
-    if (!envelope) return null
-    return normalizeApiKey(safeStorage.decryptString(Buffer.from(envelope.encrypted, 'base64')))
-  } catch {
-    return null
-  }
-}
-
-function saveCloudAiKey(apiKey: string): void {
-  if (!canConfigureCloudAi()) throw new Error('Secure credential storage is unavailable on this device.')
-  const destination = credentialPath()
-  const temporary = `${destination}.tmp`
-  mkdirSync(path.dirname(destination), { recursive: true })
-  try {
-    const envelope: CloudCredentialEnvelope = {
-      schemaVersion: 1,
-      encrypted: safeStorage.encryptString(apiKey).toString('base64'),
-    }
-    writeFileSync(temporary, JSON.stringify(envelope), { encoding: 'utf8', mode: 0o600 })
-    renameSync(temporary, destination)
-  } finally {
-    try { unlinkSync(temporary) } catch { /* already moved or never created */ }
-  }
-}
-
-export function removeCloudAiKey(): void {
-  try { unlinkSync(credentialPath()) } catch { /* absent is already removed */ }
-}
-
-export async function validateAndSaveCloudAiKey(value: unknown): Promise<void> {
-  const apiKey = normalizeApiKey(value)
-  if (!apiKey) throw new Error('Enter a valid OpenAI API key.')
-  if (!canConfigureCloudAi()) throw new Error('Secure credential storage is unavailable on this device.')
-
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 10_000)
-  let response: Response
-  try {
-    response = await net.fetch(OPENAI_MODEL_URL, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${apiKey}` },
-      signal: controller.signal,
+    const response = await fetcher(CLOUD_AI_ENDPOINT, {
+      method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
     })
-  } catch (error) {
-    if (controller.signal.aborted) throw new Error('OpenAI validation timed out. Try again.')
-    throw new Error('OpenAI could not be reached. Check your connection and try again.')
-  } finally {
-    clearTimeout(timeout)
-  }
-
-  if (response.status === 401) throw new Error('OpenAI rejected this API key.')
-  if (response.status === 403 || response.status === 404) {
-    throw new Error(`This OpenAI project cannot use ${OPENAI_MODEL}.`)
-  }
-  if (!response.ok) throw new Error(`OpenAI validation failed (${response.status}).`)
-
-  // Replacement is atomic and only happens after the new key is validated.
-  saveCloudAiKey(apiKey)
+    if (!response.ok) return false
+    const status = await response.json()
+    return status?.available === true && status.model === OPENAI_MODEL && status.protocol === 1
+  } catch { return false }
 }
 
-export const cloudAiTesting = {
-  normalizeApiKey,
-  saveCloudAiKey,
+export async function requestCloudAnalysis(
+  fetcher: Fetcher, auth: CloudAuthorization, input: string, signal: AbortSignal,
+): Promise<unknown> {
+  if (!auth?.licenseKey || !auth.instanceId)
+    throw new AnalysisInputError('Activate your Nerion Premium license to use Cloud AI.')
+  if (!await checkCloudService(fetcher, signal))
+    throw new AnalysisInputError('Nerion Cloud AI is temporarily unavailable. Try again later or select local Ollama.')
+  signal.throwIfAborted()
+  const response = await fetcher(CLOUD_AI_ENDPOINT, {
+    method: 'POST', signal, redirect: 'error', credentials: 'omit', cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${auth.licenseKey}`,
+      'X-Nerion-License-Instance': auth.instanceId,
+    },
+    body: input,
+  })
+  // Avoid displaying proxy HTML or provider errors that could contain sensitive data.
+  if (response.status === 401 || response.status === 403)
+    throw new AnalysisInputError('Nerion could not verify this device. Check your Premium license in Settings.')
+  if (response.status === 429)
+    throw new AnalysisInputError('Cloud AI has reached a usage limit. Try again in a few minutes.')
+  if (response.status === 400 || response.status === 413)
+    throw new AnalysisInputError('Cloud AI couldn’t read the file details. Try again or use Ollama.')
+  if (!response.ok)
+    throw new AnalysisInputError('Nerion Cloud AI is temporarily unavailable. Try again later or select local Ollama.')
+  const data = await response.json()
+  return data?.model === OPENAI_MODEL ? JSON.stringify(data.explanation) : undefined
 }
-
-export { OPENAI_MODEL }

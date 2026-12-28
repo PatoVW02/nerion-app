@@ -7,6 +7,7 @@ import {
   rmSync,
   symlinkSync,
   truncateSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,6 +20,16 @@ vi.mock('./platform', () => ({
 }))
 
 import { scannerTesting } from './scanner'
+
+it('recognizes only the two Mac virtual directories during traversal', () => {
+  const virtual = scannerTesting.virtualDirectory
+  expect(virtual('/dev/fd')).toBe(true)
+  expect(virtual('/Users/me/Library/Developer/CoreDevice/DeviceFS')).toBe(true)
+  expect(virtual('/System/Volumes/Data/Users/me/Library/Developer/CoreDevice/DeviceFS')).toBe(true)
+  for (const path of ['/dev/fd-backup', '/Users/me/projects/dev/fd', '/Users/me/Projects/Library/Developer/CoreDevice/DeviceFS',
+    '/Users/me/Library/Developer/CoreDevice/DeviceFS2', '/Users/me/Library/Developer/CoreSimulator/Devices'])
+    expect(virtual(path)).toBe(false)
+})
 
 const fixtures: string[] = []
 
@@ -45,6 +56,20 @@ afterEach(() => {
 })
 
 describe('Node scanner fallback', () => {
+  it('reports recent nested edits even when enclosing directories are old', async () => {
+    const root = fixture()
+    const dir = join(root, 'project')
+    mkdirSync(dir)
+    const file = join(dir, 'app.ts')
+    writeFileSync(file, 'test')
+    const recent = 1700000000
+    utimesSync(file, recent, recent)
+    for (const folder of [root, dir]) utimesSync(folder, recent - 86400, recent - 86400)
+    const result = await scan(root)
+    expect(result.summary.latestChange).toBe(recent)
+    expect(result.events.find(e => e.event === 'entry' && e.isDir)).toMatchObject({ latestChange: recent })
+  })
+
   it('preserves unusual Unicode names, allocated bytes, and hard-link identity without following symlinks', async () => {
     const root = fixture()
     const nested = join(root, 'unicode-ñ')
@@ -70,6 +95,7 @@ describe('Node scanner fallback', () => {
     expect(linkedEntries.find((entry) => entry.hardlinkDuplicate)?.allocatedBytes).toBe(0)
     expect(new Set(linkedEntries.map((entry) => `${entry.device}:${entry.inode}`)).size).toBe(1)
     expect(entries.some((entry) => entry.path.endsWith('ignored-symlink'))).toBe(false)
+    expect(entries.find(entry => entry.path === sparse)).toMatchObject({ device: null, inode: null })
     const sparseStats = lstatSync(sparse)
     const expectedSparseBytes = process.platform === 'win32'
       ? Number(sparseStats.size)
@@ -99,6 +125,21 @@ describe('Node scanner fallback', () => {
 })
 
 describe('native scanner scheduling', () => {
+  it('preserves the journal cursor and rejects a missing entry', async () => {
+    const script = join(fixture(), 'mock-scanner.cjs')
+    const run = (entryCount: number) => new Promise<ScanSummaryV1>(resolve => {
+      const message = JSON.stringify({
+        protocolVersion: 1, event: 'summary', scanId: 'scan', rootId: 'r',
+        entryCount, issueCount: 0, complete: true, journalId: '9876543210',
+      })
+      writeFileSync(script, 'process.stdout.write(' + JSON.stringify(message) + ')')
+      scannerTesting.spawnNativeScanner(process.execPath, script, { scanId: 'scan', rootId: 'r' },
+        () => {}, ({ summary }) => resolve(summary))
+    })
+    expect(await run(0)).toMatchObject({ journalId: '9876543210', complete: true })
+    expect(await run(1)).toMatchObject({ complete: false, fatalError: 'Some scanner entries were missing.' })
+  })
+
   it('uses macOS disk throttling and a background QoS clamp for scheduled scans', () => {
     expect(scannerTesting.nativeScannerLaunch('/scanner', ['/root'], 'background', 'darwin')).toEqual({
       command: '/usr/sbin/taskpolicy',

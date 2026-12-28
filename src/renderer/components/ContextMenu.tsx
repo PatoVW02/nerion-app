@@ -64,10 +64,7 @@ export function ContextMenu({
         }`}
         onClick={() => { if (canSelect || isSelected) { onToggleSelect(); onClose() } }}
       >
-        {isSelected ? 'Remove from Selection' : 'Add to Selection'}
-        {!canSelect && isCritical && !isSelected && (
-          <span className="ml-1.5 text-[10px] text-zinc-600">protected</span>
-        )}
+        {isSelected ? 'Remove from selection' : isCritical ? 'Locked · See Info' : 'Add to selection'}
       </button>
       <div className="my-1 border-t border-white/5" />
       <button

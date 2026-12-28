@@ -9,7 +9,7 @@ export function EmptyState({ type, error }: EmptyStateProps) {
       <div className="flex flex-col items-center justify-center h-full gap-3 text-center px-8">
         <div className="text-5xl mb-2">🗂️</div>
         <p className="text-zinc-300 text-lg font-medium">No folder selected</p>
-        <p className="text-zinc-500 text-sm">Choose a folder to analyze its disk usage</p>
+        <p className="text-zinc-500 text-sm">Choose a folder to see what takes up space</p>
       </div>
     )
   }

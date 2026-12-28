@@ -1,3 +1,27 @@
+import type { ScanBatch, ScanBatchItem, ScanEventV1, ScanRow } from '../shared/contracts'
+
+// Every batch is self-contained, including after cancellation or a timed flush.
+// Derive both strings from the original native path so a stale cached display
+// name can never redirect a selection to another file.
+export function compactScanBatch(scanId: string, events: ScanEventV1[]): ScanBatch {
+  let previous: string | undefined
+  const rows = events.map((event): ScanBatchItem => {
+    if (event.event !== 'entry') return event
+    const { path, sizeKB, isDir, hardlinkDuplicate } = event
+    const cut = 1 + (path.startsWith('/') && !path.startsWith('//')
+      ? path.lastIndexOf('/')
+      : Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
+    const prefix = path.slice(0, cut)
+    const name = path.slice(cut)
+    const row: ScanRow = [name, sizeKB, isDir, hardlinkDuplicate]
+    if (prefix !== previous || event.latestChange !== undefined) row.push(prefix !== previous ? prefix : undefined)
+    if (isDir && event.latestChange !== undefined) row.push(event.latestChange)
+    previous = prefix
+    return row
+  })
+  return { scanId, events: rows }
+}
+
 export interface BufferedEventSender<T> {
   enqueue: (event: T) => void
   flush: () => void

@@ -28,13 +28,7 @@ export function buildCleanableTree(
   const normalizedRoot = normalizeUiPath(rootPath)
   const root = normalizedRoot === '/' ? '' : normalizedRoot.replace(/\/$/, '')
 
-  // Index all entries by path
-  const byPath = new Map<string, DiskEntry>()
-  for (const e of entries) byPath.set(normalizeUiPath(e.path), e)
-
-  // Collect all cleanable paths
-  const cleanablePaths = entries.filter(isCleanable).map((e) => normalizeUiPath(e.path))
-  if (cleanablePaths.length === 0 && (!selectablePaths || selectablePaths.size === 0)) return []
+  if (!selectablePaths?.size && !entries.some(isCleanable)) return []
 
   // Build a minimal trie: node = { children: Map<segment, node>, entry }
   interface TrieNode {
@@ -61,16 +55,17 @@ export function buildCleanableTree(
     // rather than '/rootPath/Users/patricio/Downloads/foo'.
     let curPath = underRoot ? root : ''
     for (const seg of segments) {
-      curPath = curPath + '/' + seg
+      curPath = !curPath && /^[a-z]:$/i.test(seg) ? seg : curPath + '/' + seg
       if (!cur.children.has(seg)) {
         cur.children.set(seg, {
           children: new Map(),
-          entry: byPath.get(curPath),
+          entry: undefined,
           path: curPath
         })
       }
       cur = cur.children.get(seg)!
     }
+    cur.entry = entry
   }
 
   // Convert trie to TreeNode[], compressing single-child non-cleanable chains
@@ -78,25 +73,17 @@ export function buildCleanableTree(
     const entryIsCleanable = node.entry
       ? (isCleanable(node.entry) || (selectablePaths?.has(node.entry.path) ?? false))
       : false
-    const childNodes = [...node.children.values()]
-
-    // Sum totalKB: use entry's sizeKB if available, else sum children
     const selfKB = node.entry?.sizeKB ?? 0
-
-    const children = childNodes.map((c) => {
-      let childLabel = [...node.children.entries()].find(([, v]) => v === c)?.[0] ?? ''
-      return convert(c, childLabel)
-    })
+    // Read each label with its child. Searching the entire sibling list for
+    // every label was quadratic for wide cache and log directories.
+    const children = Array.from(node.children, ([segment, child]) => convert(child, segment))
 
     // Sort children by totalKB desc
     children.sort((a, b) => b.totalKB - a.totalKB)
 
-    // Leaf cleanable nodes show their own disk size (that's exactly what gets freed).
-    // Any node with visible children — whether cleanable or not — shows only the
-    // sum of those children, so the number always matches what's listed below it.
-    const totalKB = children.length === 0
-      ? (entryIsCleanable ? selfKB : 0)
-      : children.reduce((s, c) => s + c.totalKB, 0)
+    // A selectable folder includes its entire contents, even when only some
+    // children are listed. Only synthetic groups sum the visible rows.
+    const totalKB = entryIsCleanable ? selfKB : children.reduce((sum, child) => sum + child.totalKB, 0)
 
     return {
       label: displaySegment(label),

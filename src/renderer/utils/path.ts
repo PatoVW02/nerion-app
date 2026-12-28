@@ -1,5 +1,10 @@
 export function normalizeUiPath(input: string): string {
   if (!input) return input
+  // Backslashes are legal filename characters on macOS.
+  if (input.startsWith('/') && !input.startsWith('//')) {
+    if (input === '/' || (!input.endsWith('/') && !input.includes('//'))) return input
+    return input.replace(/\/{2,}/g, '/').replace(/\/$/, '')
+  }
 
   const slashified = input.replace(/\\/g, '/')
   const isUnc = /^\/\/[^/]+\/[^/]+/.test(slashified)

@@ -16,7 +16,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-import { activateLicense, licenseTesting, revalidateLicense } from './license'
+import { activateLicense, getCloudLicenseAuthorization, licenseTesting, revalidateLicense } from './license'
 import { net } from 'electron'
 
 const baseLicense = {
@@ -50,6 +50,66 @@ describe('license lifecycle policy', () => {
     expect(licenseTesting.detectLicenseKind({}, {})).toBeNull()
     expect(licenseTesting.detectLicenseKind({ variant_name: 'Monthly' }, {})).toBe('monthly')
     expect(licenseTesting.detectLicenseKind({ variant_name: 'Lifetime' }, {})).toBe('lifetime')
+  })
+
+  it.each([
+    [101, 'monthly'],
+    [202, 'lifetime'],
+  ])('uses configured variant %i when Lemon Squeezy reports Default', async (id, kind) => {
+    vi.stubEnv('VITE_MONTHLY_VARIANT_ID', '101')
+    vi.stubEnv('VITE_LIFETIME_VARIANT_ID', '202')
+    vi.resetModules()
+    try {
+      const configured = await import('./license')
+      vi.mocked(net.fetch).mockResolvedValueOnce(Response.json({
+        activated: true,
+        license_key: { status: 'active', expires_at: null },
+        instance: { id: 'example-device' },
+        meta: { variant_id: id, variant_name: 'Default' },
+      }))
+      const activation = await configured.activateLicense('example')
+      expect(activation, !activation.ok ? activation.error : undefined).toMatchObject({
+        ok: true, info: { active: true, kind },
+      })
+      expect(net.fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
+
+  it('explains an unknown plan and releases its temporary activation', async () => {
+    vi.mocked(net.fetch).mockResolvedValueOnce(Response.json({
+      activated: true,
+      license_key: { status: 'active', expires_at: null },
+      instance: { id: 'unknown-plan' },
+      meta: { variant_id: 99999999, variant_name: 'Default' },
+    })).mockResolvedValueOnce(Response.json({ deactivated: true }))
+    await expect(activateLicense('example')).resolves.toMatchObject({
+      ok: false, error: expect.stringContaining('cannot identify the Nerion plan'),
+    })
+    expect(net.fetch).toHaveBeenLastCalledWith(expect.stringContaining('/deactivate'), expect.anything())
+  })
+
+  it.each([
+    ['license_key not found.', 'could not find'],
+    ['This license key has reached the activation limit.', 'activation limit'],
+    ['This license key is disabled.', 'disabled'],
+    ['This license key is expired.', 'expired'],
+    ["This license key's subscription is not active.", 'subscription is inactive'],
+    ['Unexpected rejection containing example-private-data', 'could not confirm activation'],
+  ])('distinguishes activation errors without forwarding the response body for %s', async (error, expected) => {
+    vi.mocked(net.fetch).mockResolvedValueOnce(Response.json({ activated: false, error }, { status: 400 }))
+    const result = await activateLicense('example')
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining(expected) })
+    expect(JSON.stringify(result)).not.toContain('example-private-data')
+  })
+
+  it('distinguishes connectivity issues from an unrecognized key', async () => {
+    vi.mocked(net.fetch).mockRejectedValueOnce(new Error('net::ERR_NAME_NOT_RESOLVED'))
+    await expect(activateLicense('example')).resolves.toMatchObject({
+      ok: false, error: expect.stringContaining('Could not reach'),
+    })
   })
 
   it('uses a non-identifying activation label instead of a username or hostname', () => {
@@ -94,6 +154,26 @@ describe('license lifecycle policy', () => {
     })
     expect(JSON.stringify(envelope)).not.toContain(license.key)
     expect(licenseTesting.unprotectLicense(envelope)).toEqual(license)
+  })
+
+  it('keeps the relay credential in the main process and returns it only for active paid access', async () => {
+    vi.mocked(net.fetch).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        activated: true,
+        license_key: { status: 'active', expires_at: null },
+        instance: { id: 'cloud-instance' },
+        meta: { variant_name: 'Lifetime' },
+      }),
+    } as Response)
+
+    expect(getCloudLicenseAuthorization()).toBeNull()
+    await expect(activateLicense('cloud-license-key')).resolves.toMatchObject({ ok: true })
+    expect(getCloudLicenseAuthorization()).toEqual({
+      licenseKey: 'cloud-license-key',
+      instanceId: 'cloud-instance',
+    })
   })
 
   it('rejects a forged or malformed secure entitlement envelope', () => {

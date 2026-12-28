@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, linkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, linkSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +23,33 @@ try {
   linkSync(unusual, hardlink)
   if (process.platform !== 'win32') symlinkSync(unusual, join(nested, 'ignored-symlink'))
 
+  // A recent nested source edit must win over old folder timestamps.
+  const project = join(fixture, 'project')
+  const src = join(project, 'src')
+  mkdirSync(src, { recursive: true })
+  const source = join(src, 'main.ts')
+  writeFileSync(source, 'sample')
+  const modified = 1700000000
+  utimesSync(source, modified, modified)
+  for (const folder of [src, project]) utimesSync(folder, modified - 86400, modified - 86400)
+
   const output = execFileSync(binary, [fixture, 'integration-scan', 'root-fixture'], { encoding: 'utf8' })
+  if (process.platform === 'darwin') {
+    const checked = execFileSync(binary, ['--check-cleanup', fixture, join(fixture, 'missing'), '/'], { encoding: 'utf8' })
+    assert.equal(checked.trim(), 'clear\nunchecked\nprotected')
+    // Exercise a real user-immutable flag only on this disposable fixture.
+    execFileSync('/usr/bin/chflags', ['uchg', source])
+    try {
+      const locked = execFileSync(binary, [fixture, 'locked-test', 'root'], { encoding: 'utf8' })
+        .trim().split('\n').map(line => JSON.parse(line)).find(event => event.path === source)
+      assert.equal(locked?.locked, true)
+      for (const [flag, target] of [['--check-items', source], ['--check-cleanup', project]]) {
+        assert.equal(execFileSync(binary, [flag, target], { encoding: 'utf8' }).trim(), 'protected')
+      }
+    } finally {
+      execFileSync('/usr/bin/chflags', ['nouchg', source])
+    }
+  }
   const events = output.trim().split('\n').map((line) => JSON.parse(line))
   const entries = events.filter((event) => event.event === 'entry')
   const summary = events.at(-1)
@@ -32,6 +58,10 @@ try {
   assert.equal(summary.scanId, 'integration-scan')
   assert.equal(summary.rootId, 'root-fixture')
   assert.equal(summary.complete, true)
+  assert.equal(entries.find(e => e.path === project)?.latestChange, modified, 'propagate nested source edits')
+  assert.ok(summary.latestChange > 0, 'root activity is missing')
+  assert.ok(entries.filter(e => e.isDir).every(e => e.latestChange > 0), 'directory activity is missing')
+  assert.ok(entries.filter(e => !e.isDir).every(e => e.latestChange === undefined), 'avoid per-file activity data')
   assert.ok(entries.some((entry) => entry.path === unusual), 'native Unicode path must round-trip through JSON')
   const linkedEntries = entries.filter((entry) => entry.path === unusual || entry.path === hardlink)
   assert.equal(linkedEntries.length, 2, 'both hard-link names must be reported')

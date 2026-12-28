@@ -9,7 +9,7 @@ describe("What's New release selection", () => {
     expect(release?.items.map((item) => item.title)).toEqual([
       'Local Security Review',
       'Smarter App Leftovers',
-      'A New Glass Interface',
+      'A new look',
       'Clearer Cleanup Review',
     ])
   })

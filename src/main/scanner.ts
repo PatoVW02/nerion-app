@@ -35,6 +35,7 @@ function summary(options: ScanOptions, values: Partial<ScanSummaryV1> = {}): Sca
     source: values.source ?? 'filesystem',
     durationMs: values.durationMs ?? 0,
     journalId: values.journalId ?? null,
+    latestChange: values.latestChange ?? 0,
   }
 }
 
@@ -71,6 +72,8 @@ function parseNativeEvent(line: string, options: ScanOptions): ScanEventV1 | nul
         device: typeof value.device === 'string' ? value.device : null,
         inode: typeof value.inode === 'string' ? value.inode : null,
         hardlinkDuplicate: value.hardlinkDuplicate === true,
+        locked: value.locked === true || undefined,
+        latestChange: value.isDir && typeof value.latestChange === 'number' ? value.latestChange : undefined,
       }
     }
 
@@ -92,6 +95,7 @@ function parseNativeEvent(line: string, options: ScanOptions): ScanEventV1 | nul
         issueCount: typeof value.issueCount === 'number' ? value.issueCount : 0,
         fatalError: typeof value.fatalError === 'string' ? value.fatalError : null,
         journalId: typeof value.journalId === 'string' ? value.journalId : null,
+        latestChange: typeof value.latestChange === 'number' ? value.latestChange : 0,
       })
     }
   } catch {
@@ -133,7 +137,7 @@ function spawnNativeScanner(
       onEvent(issueEvent(options, {
         path: scannerPath,
         code: 'invalid-event',
-        message: 'The native scanner emitted an invalid protocol event.',
+        message: 'Nerion couldn’t read part of the scan results.',
       }))
       return
     }
@@ -145,8 +149,10 @@ function spawnNativeScanner(
     }
   }
 
-  process.stdout.on('data', (chunk: Buffer) => {
-    buffer += chunk.toString('utf8')
+  // One native buffer can end in the middle of a multibyte filename.
+  process.stdout.setEncoding('utf8')
+  process.stdout.on('data', (chunk: string) => {
+    buffer += chunk
     const lines = buffer.split('\n')
     buffer = lines.pop() ?? ''
     for (const line of lines) consume(line.replace(/\r$/, ''))
@@ -160,14 +166,21 @@ function spawnNativeScanner(
       return
     }
     const fatalError = code && code !== 0 ? (stderr.trim() || `Scanner exited with code ${code}`) : null
-    const missingSummary = scannerSummary === null ? 'Scanner exited without a terminal protocol summary.' : null
+    const protocolError = scannerSummary === null
+      ? 'Scanner exited without a terminal protocol summary.'
+      : scannerSummary.entryCount !== emittedEntries
+        ? 'Some scanner entries were missing.'
+        : scannerSummary.fatalError
     const issueCount = Math.max(emittedIssues, scannerSummary?.issueCount ?? 0)
     finish({
       summary: summary(options, {
-        complete: fatalError === null && missingSummary === null && scannerSummary?.complete === true && issueCount === 0,
+        complete: !fatalError && !protocolError && scannerSummary?.complete === true && !scannerSummary.cancelled && issueCount === 0,
+        cancelled: scannerSummary?.cancelled ?? false,
+        journalId: scannerSummary?.journalId ?? null,
+        latestChange: scannerSummary?.latestChange ?? 0,
         entryCount: emittedEntries,
         issueCount,
-        fatalError: fatalError ?? missingSummary,
+        fatalError: fatalError ?? protocolError,
       }),
     })
   })
@@ -181,7 +194,7 @@ function spawnNativeScanner(
   }
 }
 
-function nativeScannerLaunch(
+export function nativeScannerLaunch(
   binary: string,
   scannerArgs: string[],
   profile: NonNullable<ScanOptions['profile']>,
@@ -200,6 +213,35 @@ function nativeScannerLaunch(
   }
 }
 
+// Match the native walker's full-volume rule. A missing or inaccessible
+// firmlink table must never suppress a subtree just because its name matches.
+async function volumeMirrors(root: string): Promise<Set<string>> {
+  const mirrors = new Set<string>()
+  if (process.platform !== 'darwin' || root !== '/') return mirrors
+  const table = await fsp.readFile('/usr/share/firmlinks', 'utf8').catch(() => '')
+  for (const line of table.split('\n')) {
+    const [canonical, relative] = line.trim().split('\t')
+    if (!canonical?.startsWith('/') || !relative || path.isAbsolute(relative)) continue
+    const mirror = path.join('/System/Volumes/Data', relative)
+    try {
+      const a = await fsp.lstat(canonical, { bigint: true })
+      const b = await fsp.lstat(mirror, { bigint: true })
+      if (!a.isDirectory() || !b.isDirectory() || a.dev !== b.dev || a.ino !== b.ino) continue
+      const directory = await fsp.opendir(canonical)
+      await directory.close()
+      mirrors.add(mirror)
+    } catch { /* Walk normally if either location is unavailable. */ }
+  }
+  return mirrors
+}
+
+// Same protected virtual boundaries as the Rust scanner. Never match a
+// similarly named folder in a project, or a user-selected scan root.
+function virtualDirectory(itemPath: string) {
+  return itemPath === '/dev/fd' ||
+    /^(?:\/System\/Volumes\/Data)?\/Users\/[^/]+\/Library\/Developer\/CoreDevice\/DeviceFS$/.test(itemPath)
+}
+
 function spawnNodeFallback(
   dirPath: string,
   options: ScanOptions,
@@ -212,7 +254,8 @@ function spawnNodeFallback(
   const seenHardlinks = new Set<string>()
   const currentPlatform = getAppPlatform()
   const profile = options.profile ?? 'interactive'
-  const yieldEvery = profile === 'background' ? 64 : 128
+  let mirrors = new Set<string>()
+  const yieldEvery = profile === 'background' ? 64 : 512
   const yieldMs = profile === 'background' ? 2 : 1
   let processedEntries = 0
 
@@ -237,7 +280,7 @@ function spawnNodeFallback(
     return typeof stats.blocks === 'number' ? stats.blocks * 512 : Number(stats.size)
   }
 
-  const emitEntry = (itemPath: string, bytes: number, isDir: boolean, stats: Awaited<ReturnType<typeof fsp.lstat>>, duplicate = false) => {
+  const emitEntry = (itemPath: string, bytes: number, isDir: boolean, stats: Awaited<ReturnType<typeof fsp.lstat>>, duplicate = false, latestChange?: number, locked = false) => {
     entryCount += 1
     onEvent({
       protocolVersion: SCAN_PROTOCOL_VERSION,
@@ -249,22 +292,29 @@ function spawnNodeFallback(
       allocatedBytes: bytes,
       sizeKB: Math.ceil(bytes / 1024),
       isDir,
-      device: Number.isFinite(stats.dev) ? String(stats.dev) : null,
-      inode: Number.isFinite(stats.ino) ? String(stats.ino) : null,
+      device: !isDir && stats.nlink > 1 && Number.isFinite(stats.dev) ? String(stats.dev) : null,
+      inode: !isDir && stats.nlink > 1 && Number.isFinite(stats.ino) ? String(stats.ino) : null,
       hardlinkDuplicate: duplicate,
+      latestChange,
+      ...(locked ? { locked: true } : {}),
     })
   }
 
-  async function walk(directory: string): Promise<number> {
-    if (cancelled) return 0
-    let directoryStats: Awaited<ReturnType<typeof fsp.lstat>>
+  const modified = (ms: number | bigint) => {
+    const value = Number(ms)
+    return Number.isFinite(value) && value > 0 ? Math.floor(value / 1000) : 0
+  }
+  async function walk(directory: string, directoryStats: Awaited<ReturnType<typeof fsp.lstat>>): Promise<[number, number]> {
+    if (cancelled) return [0, 0]
+    const before = issueCount
+    let latest = modified(directoryStats.mtimeMs)
+    const record = (time: number) => { latest = time && latest ? Math.max(latest, time) : 0 }
     let entries: Buffer[]
     try {
-      directoryStats = await fsp.lstat(directory)
       entries = await fsp.readdir(directory, { encoding: 'buffer' })
     } catch (error) {
       reportIssue(directory, error)
-      return 0
+      return [0, 0]
     }
 
     let total = allocatedBytes(directoryStats)
@@ -282,13 +332,21 @@ function spawnNodeFallback(
         continue
       }
       const childPath = path.join(directory, name)
+      if (mirrors.has(childPath)) continue
       try {
         const stats = await fsp.lstat(childPath)
+        if (!stats.isDirectory()) record(modified(stats.mtimeMs))
         if (stats.isSymbolicLink()) continue
         if (stats.isDirectory()) {
-          const bytes = await walk(childPath)
+          if (currentPlatform === 'macos' && virtualDirectory(childPath)) {
+            emitEntry(childPath, 0, true, stats, false, 0, true)
+            record(0)
+            continue
+          }
+          const [bytes, changed] = await walk(childPath, stats)
+          record(changed)
           total += bytes
-          if (!cancelled) emitEntry(childPath, bytes, true, stats)
+          if (!cancelled) emitEntry(childPath, bytes, true, stats, false, changed)
         } else if (stats.isFile()) {
           const identity = `${stats.dev}:${stats.ino}`
           const duplicate = stats.nlink > 1 && seenHardlinks.has(identity)
@@ -301,19 +359,21 @@ function spawnNodeFallback(
         reportIssue(childPath, error)
       }
     }
-    return total
+    return [total, !cancelled && before === issueCount ? latest : 0]
   }
 
   void (async () => {
     try {
       const rootStats = await fsp.lstat(dirPath)
       if (!rootStats.isDirectory()) {
-        onDone({ summary: summary(options, { complete: false, fatalError: 'Scan root is not a directory' }) })
+        onDone({ summary: summary(options, { complete: false, fatalError: 'The selected location isn’t a folder' }) })
         return
       }
-      await walk(dirPath)
+      mirrors = await volumeMirrors(dirPath)
+      const [, latestChange] = await walk(dirPath, rootStats)
       onDone({ summary: summary(options, {
         complete: !cancelled && issueCount === 0,
+        latestChange,
         cancelled,
         entryCount,
         issueCount,
@@ -332,8 +392,10 @@ function decodeExactUtf8Name(nativeName: Buffer): string | null {
 }
 
 export const scannerTesting = {
+  virtualDirectory,
   decodeExactUtf8Name,
   nativeScannerLaunch,
+  spawnNativeScanner,
   parseNativeEvent,
   spawnNodeFallback,
 }

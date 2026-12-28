@@ -1,0 +1,225 @@
+import { byAmount, byEntrySize, bySize } from './cleanup-order'
+import type { CacheActivity, CacheActivityRequest, CacheApp } from '../../shared/cache-activity'
+import type { StorageSuggestion } from '../../shared/cleanup-candidates'
+import { activeMatches, type SharedReview, type CacheEvidence } from './shared-cache-review'
+import { matchesPrebuilt, prebuiltPod } from '../../shared/cache-rules'
+import { isCacheGuide } from '../../shared/storage-guide'
+import { normalizeUiPath } from './path'
+import type { createProjectIndex } from './project-dependencies'
+
+type Index = ReturnType<typeof createProjectIndex>
+type Scope = { kind: 'app'; name: CacheApp } | { kind: 'tool' | 'derived' | 'local'; name: string }
+type Source = { item: StorageSuggestion; scope: Scope }
+export type CacheType = 'project' | 'app' | 'tool' | 'other'
+export type CacheItem = StorageSuggestion & { blocked?: string; changed?: number; evidence?: CacheEvidence }
+interface Owner {
+  id: string
+  type: CacheType
+  name: string
+  root?: string
+  problem?: string
+  ownerDate?: number | null
+  running?: boolean | null
+}
+export interface CacheGroup extends Owner {
+  items: CacheItem[]
+  sizeKB: number
+  availableKB: number
+  cacheDate: number | null
+  survey?: Pick<SharedReview, 'checked' | 'coverage'>
+}
+export interface CacheReview extends CacheGroup {
+  status: 'idle' | 'running' | 'recent' | 'unknown' | 'shared' | 'keep'
+  ageDays: number | null
+  suggestedKB: number
+  olderShared: CacheItem[]
+  olderSharedKB: number
+  keepShared: CacheItem[]
+  keepSharedKB: number
+  reviewFirst: CacheItem[]
+  reviewFirstKB: number
+  generated: CacheItem[]
+  generatedKB: number
+  days: number
+}
+
+const shared: [RegExp, string][] = [
+  [/^\.gradle\//, 'Gradle'], [/^\.m2\//, 'Robolectric'], [/^(\.npm|appdata\/local\/npm-cache)\//, 'npm & npx'],
+  [/^(library\/caches|\.cache|appdata\/local)\/pip\//, 'pip'], [/^(library\/caches|\.cache)\/pnpm\//, 'pnpm'],
+  [/^(library\/caches|\.cache|appdata\/local)\/ms-playwright$/, 'Playwright'],
+  [/^library\/caches\/electron\//, 'Electron'],
+  [/^library\/caches\/org\.swift\.swiftpm\//, 'Swift Package Manager'],
+  [/^library\/caches\/cocoapods\//, 'CocoaPods'], [/^library\/caches\/reactnative(?:\/|$)/, 'React Native'],
+  [/^library\/caches\/homebrew\//, 'Homebrew'], [/^library\/caches\/dotslash\//, 'DotSlash'],
+  [/^\.cache\/hyperframes\//, 'HyperFrames'], [/^library\/application support\/pyinstaller\//, 'PyInstaller'],
+  [/^library\/application support\/google\/googleupdater\//, 'Google Updater'],
+]
+
+// Ownership labels apply only to the existing, narrowly matched cache candidates.
+// Never turn a parent folder, an app profile or a project into a cleanup target.
+function identify(item: StorageSuggestion, home: string): Scope {
+  const key = normalizeUiPath(item.entry.path)
+  const rel = home && key.startsWith(home + '/') ? key.slice(home.length + 1) : ''
+  const bucket = /^Library\/Developer\/Xcode\/DerivedData\/([^/]+)\//.exec(rel)
+  if (bucket) return { kind: 'derived', name: bucket[1] }
+  const lower = rel.toLowerCase()
+  const tool = shared.find(([pattern]) => pattern.test(lower))
+  if (tool) return { kind: 'tool', name: tool[1] }
+  const folder = /^(?:library\/(?:application support|caches)|appdata\/(?:local|roaming))\/(google\/chrome|code|codex|spark desktop|pgadmin 4)\//.exec(lower)?.[1]
+  if (folder) {
+    const app: Record<string, CacheApp> = {
+      'google/chrome': 'Google Chrome', code: 'Visual Studio Code', codex: 'Codex',
+      'spark desktop': 'Spark Desktop', 'pgadmin 4': 'pgAdmin 4',
+    }
+    return { kind: 'app', name: app[folder] }
+  }
+  return { kind: 'local', name: item.guide.title }
+}
+
+export function cacheSources(items: StorageSuggestion[], home: string | null) {
+  const root = normalizeUiPath(home ?? '')
+  const sources = items.map(item => ({ item, scope: identify(item, root) }))
+  const apps = new Set<CacheApp>()
+  const derived = new Set<string>()
+  for (const { scope } of sources) {
+    if (scope.kind === 'app') apps.add(scope.name)
+    if (scope.kind === 'derived') derived.add(scope.name)
+  }
+  const request: CacheActivityRequest = { apps: [...apps], derived: [...derived] }
+  return { sources, request }
+}
+
+function ownerFor({ item, scope }: Source, index: Index, activity: CacheActivity | null): Owner {
+  const { name } = scope
+  if (scope.kind === 'tool') return { id: 'tool:' + name, type: 'tool', name }
+  if (scope.kind === 'app') {
+    const app = activity?.apps[scope.name]
+    return {
+      id: 'app:' + name, type: 'app', name, running: app?.running ?? null, ownerDate: app?.lastUsed ?? null,
+      problem: !activity ? 'Checking app activity…' : app?.running == null ? 'Nerion couldn’t tell whether the app is open.'
+        : !app.lastUsed ? 'macOS didn’t give a reliable last-used date.' : undefined,
+    }
+  }
+  const derived = scope.kind === 'derived'
+  const workspace = derived ? activity?.workspaces.find(w => w.folder === name)?.path : undefined
+  if (derived && (!workspace || !index.hasDirectory(workspace))) {
+    return {
+      id: 'derived:' + name, type: 'other', name: 'Xcode · ' + name.replace(/-[a-z]{28}$/, ''),
+      root: workspace ?? name,
+      problem: !activity ? 'Checking Xcode workspace…' : 'No matching Xcode project found. Include the project folder in your scan.',
+    }
+  }
+  if (!item.caution && item.guide.kind !== 'build') {
+    return { id: 'unverified', type: 'other', name: 'Other caches', problem: 'Nerion couldn’t tell which app made these files.' }
+  }
+  const { project } = index.resolve(workspace ?? item.entry.path)
+  if (project.root) return {
+    id: 'project:' + project.id, type: 'project', name: project.name, root: project.root,
+    ownerDate: project.changed, problem: project.activityProblem,
+  }
+  return { id: 'other', name: 'Caches with no known owner', type: 'other', problem: 'No matching project found. Scan the project folder to check for recent changes.' }
+}
+
+export function groupCaches(
+  sources: Source[], index: Index, activity: CacheActivity | null, archiveDates?: ReadonlyMap<string, number>,
+  survey?: SharedReview,
+): CacheGroup[] {
+  const groups = new Map<string, CacheGroup>()
+  for (const source of sources) {
+    const { item } = source
+    const owner = ownerFor(source, index, activity)
+    let group = groups.get(owner.id)
+    if (!group) {
+      group = { ...owner, items: [], sizeKB: 0, availableKB: 0, cacheDate: 0 }
+      if (owner.type === 'tool' && survey) group.survey = { checked: survey.checked, coverage: survey.coverage }
+      groups.set(group.id, group)
+    }
+    const { entry } = item
+    const partial = index.isPartial(normalizeUiPath(entry.path))
+    const changed = entry.isDir ? entry.latestChange : archiveDates?.get(entry.path)
+    if (partial || !changed || !Number.isSafeInteger(changed) || changed < 0) group.cacheDate = null
+    else if (group.cacheDate !== null) group.cacheDate = Math.max(group.cacheDate, changed)
+    let blocked = item.caution || !isCacheGuide(item.guide) ? item.guide.impact
+      : partial ? 'Nerion couldn’t check everything here. Scan again before cleaning.'
+      : owner.running ? 'Quit this app and return to Smart Clean.'
+      : owner.type === 'app' && !activity ? 'Checking app activity…' : undefined
+    if (!blocked && owner.name === 'CocoaPods') {
+      const boundary = '/Library/Caches/'
+      const pos = entry.path.indexOf(boundary)
+      const folder = entry.path.slice(0, pos + boundary.length)
+      const pod = prebuiltPod(entry.path.slice(folder.length))
+      if (pod) {
+        const spec = folder + pod.spec
+        const hasSpec = index.children(spec.slice(0, spec.lastIndexOf('/'))).some(e =>
+          e.path === spec && !e.isDir && e.sizeKB > 0 && !e.hardlinkDuplicate)
+        if (!hasSpec || index.isPartial(spec) || !matchesPrebuilt(pod, index.children(entry.path))) {
+          blocked = 'Nerion couldn’t check the package details or files. Keep this copy.'
+        }
+      }
+    }
+    const evidence = !blocked && owner.type === 'tool' ? survey?.forItem(owner.name, entry) : undefined
+    if (evidence?.blocked) blocked = evidence.blocked
+    group.items.push({ ...item, blocked, changed, evidence })
+    group.sizeKB += entry.sizeKB
+    if (!blocked) group.availableKB += entry.sizeKB
+  }
+  for (const group of groups.values()) group.items.sort(byEntrySize)
+  return [...groups.values()]
+}
+
+export function reviewCaches(groups: CacheGroup[], days: number, now = Date.now()): CacheReview[] {
+  const result = groups.map((g): CacheReview => {
+    const newest = Math.max(g.ownerDate ?? 0, g.cacheDate ?? 0)
+    const seconds = Math.floor(now / 1000) - newest
+    const known = !g.problem && !!g.cacheDate && (g.type === 'tool' || !!g.ownerDate) && seconds >= 0
+    const ageDays = known ? Math.floor(seconds / 86400) : null
+    const status = g.running ? 'running' : !g.availableKB ? 'keep' : g.type === 'tool' ? 'shared'
+      : ageDays === null || g.type === 'other' ? 'unknown' : ageDays < days ? 'recent' : 'idle'
+    const suggestedKB = status === 'idle' ? g.availableKB : 0
+    // Shared archives can be read often without ever changing. Surface older
+    // writes for inspection, never count them in the suggested cleanup total.
+    const olderShared = status === 'shared' ? g.items.filter(item =>
+      !item.blocked && item.changed && item.changed > 0 && item.changed <= now / 1000 - days * 86400) : []
+    const size = (items: CacheItem[]) => items.reduce((sum, i) => sum + i.entry.sizeKB, 0)
+    const keepShared = olderShared.filter(i => i.evidence && activeMatches(i.evidence, days, now).length > 0)
+    const generated = olderShared.filter(i => i.evidence?.kind === 'generated')
+    const reviewFirst = olderShared.filter(i => i.evidence?.kind === 'unmatched' && i.guide.kind === 'download')
+    return {
+      ...g, status, ageDays, suggestedKB, days, olderShared, olderSharedKB: size(olderShared),
+      generated, generatedKB: size(generated),
+      keepShared, keepSharedKB: size(keepShared), reviewFirst, reviewFirstKB: size(reviewFirst),
+    }
+  })
+  return result.sort(bySize)
+}
+
+// Use the same set for matching, measuring and drawing each row. Keep the full
+// review alongside it so an item's safety checks survive a change of filter.
+export function visibleCacheGroups(reviews: CacheReview[], filter: string, query: string, selected: ReadonlySet<string>) {
+  const term = query.trim().toLowerCase()
+  return reviews.flatMap(group => {
+    let items: CacheItem[]
+    switch (filter) {
+      case 'selected': items = group.items.filter(i => !i.blocked && selected.has(i.entry.path)); break
+      case 'first': items = group.reviewFirst; break
+      case 'linked': items = group.keepShared; break
+      case 'generated': items = group.generated; break
+      case 'older': items = group.olderShared; break
+      case 'uncertain': {
+        const classified = new Set([...group.reviewFirst, ...group.generated, ...group.keepShared])
+        items = group.olderShared.filter(i => !classified.has(i))
+        break
+      }
+      default:
+        if (filter !== 'all' && filter !== group.type && filter !== group.status) return []
+        items = group.items
+    }
+    if (!items.length) return []
+    if (term && !group.name.toLowerCase().includes(term) && !group.root?.toLowerCase().includes(term) &&
+        !items.some(({ entry, guide, evidence }) => entry.path.toLowerCase().includes(term) ||
+          guide.title.toLowerCase().includes(term) || evidence?.source?.toLowerCase().includes(term) ||
+          evidence?.reason.toLowerCase().includes(term) || evidence?.matches.some(m => m.file.toLowerCase().includes(term)))) return []
+    const amount = items === group.items ? group.sizeKB : items.reduce((sum, i) => sum + i.entry.sizeKB, 0)
+    return [{ group, items, amount }]
+  }).sort(byAmount)
+}

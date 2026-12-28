@@ -21,6 +21,9 @@ export interface ScanEntryV1 {
   device: string | null
   inode: string | null
   hardlinkDuplicate: boolean
+  locked?: boolean
+  /** Newest modification in this subtree, in epoch seconds. Zero means unknown. */
+  latestChange?: number
 }
 
 export interface ScanIssueV1 {
@@ -83,9 +86,24 @@ export interface ScanSummaryV1 {
   durationMs?: number
   /** Native change-journal cursor used internally to validate a persisted index. */
   journalId?: string | null
+  /** Root directories have no entry of their own. */
+  latestChange?: number
+  lockedPaths?: string[]
+  rootChanges?: Record<string, number>
 }
 
 export type ScanEventV1 = ScanEntryV1 | ScanIssueV1 | ScanSuspiciousV1 | ScanSummaryV1
+
+// One bridge call per batch. Protocol metadata and file identities stay in
+// the main process. Entries need only their original path, display size and flags.
+// The first entry in every batch includes its native directory prefix (with
+// separator). Siblings can reuse it until the next prefix in the same batch.
+export type ScanRow = [name: string, sizeKB: number, isDir: boolean, hardlinkDuplicate: boolean, prefix?: string, latestChange?: number]
+export type ScanBatchItem = ScanRow | Exclude<ScanEventV1, ScanEntryV1>
+export interface ScanBatch {
+  scanId: string
+  events: ScanBatchItem[]
+}
 
 export type BackgroundScanRunOutcome =
   | 'completed'
@@ -94,6 +112,25 @@ export type BackgroundScanRunOutcome =
   | 'disabled'
   | 'failed'
   | 'no-targets'
+
+export interface CleanupPreviewItem {
+  path: string
+  disposition: 'trash' | 'permanent' | 'unavailable'
+  contentsOnly: boolean
+  alreadyInTrash: boolean
+  directory?: boolean
+  /** Missing when a bounded check needs to fall back to the scan. */
+  allocatedBytes?: number
+  /** Only hard links that extend beyond this item, keyed within a single preview. */
+  shared?: { id: number; seen: number; count: number; bytes: number }[]
+  link?: boolean
+  problem?: string
+}
+
+export interface CleanupPreview {
+  deleteImmediately: boolean
+  items: CleanupPreviewItem[]
+}
 
 export type DeleteItemStatus =
   | 'moved-to-trash'
@@ -199,10 +236,4 @@ export interface PlatformAppearance {
   highContrast: boolean
   reducedMotion: boolean
   windowActive: boolean
-}
-
-export interface AiCapabilities {
-  cloudAvailable: boolean
-  cloudSource: 'runtime' | 'user' | null
-  cloudConfigurable: boolean
 }

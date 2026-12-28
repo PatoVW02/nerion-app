@@ -9,7 +9,8 @@ import type { AppPlatform } from '../shared/platform'
 import { isSameOrDescendantPath, pathComparisonKey } from '../shared/path-utils'
 import type { ScanEntryV1 } from '../shared/contracts'
 
-const INDEX_VERSION = 1
+// Older snapshots can include the contents of Mac device mounts.
+const INDEX_VERSION = 5
 const MAX_INDEX_ENTRIES = 250_000
 const MAX_INDEX_BYTES = 192 * 1024 * 1024
 const MAX_RESIDENT_ENTRIES = 350_000
@@ -23,6 +24,7 @@ interface StoredHeader {
   version: typeof INDEX_VERSION
   root: string
   createdAt: number
+  latestChange: number
   journalId: string | null
 }
 
@@ -36,6 +38,8 @@ interface StoredEntry {
   device: string | null
   inode: string | null
   hardlinkDuplicate: boolean
+  latestChange?: number
+  locked?: boolean
 }
 
 interface StoredFooter {
@@ -58,6 +62,7 @@ interface FSEventsModule {
 interface RootIndex {
   root: string
   entries: ScanEntryV1[]
+  latestChange: number
   journalId: string | null
   trusted: boolean
   dirty: boolean
@@ -106,6 +111,8 @@ function toStoredEntry(entry: ScanEntryV1): StoredEntry {
     device: entry.device,
     inode: entry.inode,
     hardlinkDuplicate: entry.hardlinkDuplicate,
+    latestChange: entry.latestChange,
+    locked: entry.locked,
   }
 }
 
@@ -114,6 +121,7 @@ function isStoredHeader(value: unknown, expectedRoot: string): value is StoredHe
   const item = value as Partial<StoredHeader>
   return item.type === 'header'
     && item.version === INDEX_VERSION
+    && Number.isSafeInteger(item.latestChange) && (item.latestChange ?? -1) >= 0
     && item.root === expectedRoot
     && typeof item.createdAt === 'number'
     && Number.isFinite(item.createdAt)
@@ -138,6 +146,8 @@ function isStoredEntry(value: unknown, root: string): value is StoredEntry {
     && (item.device === null || typeof item.device === 'string')
     && (item.inode === null || typeof item.inode === 'string')
     && typeof item.hardlinkDuplicate === 'boolean'
+    && (item.locked === undefined || typeof item.locked === 'boolean')
+    && (item.latestChange === undefined || (item.isDir && Number.isSafeInteger(item.latestChange) && item.latestChange >= 0))
 }
 
 function isStoredFooter(value: unknown, expectedCount: number): value is StoredFooter {
@@ -154,6 +164,7 @@ function finishValidation(index: RootIndex): void {
 }
 
 function stopIndexWatcher(index: RootIndex): void {
+  pendingPersistence.delete(index)
   finishValidation(index)
   const stop = index.stopWatcher
   index.stopWatcher = null
@@ -161,8 +172,12 @@ function stopIndexWatcher(index: RootIndex): void {
 }
 
 function markIndexDirty(index: RootIndex): void {
+  pendingPersistence.delete(index)
+  // Release the invalidated array without mutating an in-flight reader's snapshot.
+  index.entries = []
   index.dirty = true
   index.trusted = false
+  finishValidation(index)
 }
 
 async function installFSEventsWatcher(index: RootIndex): Promise<boolean> {
@@ -235,7 +250,9 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
     const info = await stat(filePath)
     if (!info.isFile() || info.size <= 0 || info.size > MAX_INDEX_BYTES) return null
 
-    const lines = createInterface({ input: createReadStream(filePath, { encoding: 'utf8' }), crlfDelay: Infinity })
+    const stream = createReadStream(filePath, { encoding: 'utf8' })
+    const lines = createInterface({ input: stream, crlfDelay: Infinity })
+    lines.once('close', () => stream.destroy())
     let header: StoredHeader | null = null
     let footerSeen = false
     const entries: ScanEntryV1[] = []
@@ -247,6 +264,8 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
 
       if (!header) {
         if (!isStoredHeader(parsed, normalized)) return null
+        // Session-only watchers cannot prove that an on-disk snapshot is current.
+        if (!parsed.journalId || configuredPlatform !== 'macos' || !watchersEnabled) return null
         header = parsed
         continue
       }
@@ -268,6 +287,8 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
         device: parsed.device,
         inode: parsed.inode,
         hardlinkDuplicate: parsed.hardlinkDuplicate,
+        latestChange: parsed.latestChange,
+        locked: parsed.locked,
       })
     }
 
@@ -276,6 +297,7 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
       root: normalized,
       entries,
       journalId: header.journalId,
+      latestChange: header.latestChange,
       trusted: false,
       dirty: false,
       lastUsedAt: Date.now(),
@@ -286,6 +308,7 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
     }
     indexes.set(rootKey(normalized), index)
     await installWatcher(index, false)
+    evictIndexes(rootKey(normalized))
     return index
   } catch {
     return null
@@ -310,12 +333,15 @@ async function persistIndex(index: RootIndex): Promise<void> {
       root: index.root,
       createdAt: Date.now(),
       journalId: index.journalId,
+      latestChange: index.latestChange,
     } satisfies StoredHeader)
     for (let offset = 0; offset < index.entries.length; offset += 1_000) {
       const end = Math.min(index.entries.length, offset + 1_000)
-      for (let indexOffset = offset; indexOffset < end; indexOffset += 1) {
-        await writeLine(stream, toStoredEntry(index.entries[indexOffset]))
+      let chunk = ''
+      for (let i = offset; i < end; i += 1) {
+        chunk += JSON.stringify(toStoredEntry(index.entries[i])) + '\n'
       }
+      if (!stream.write(chunk)) await once(stream, 'drain')
       await new Promise<void>((resolve) => setImmediate(resolve))
     }
     await writeLine(stream, { type: 'footer', entryCount: index.entries.length } satisfies StoredFooter)
@@ -398,7 +424,7 @@ export function beginScanMutationGuard(root: string): ScanMutationGuard {
   }
 }
 
-export async function getVerifiedScanIndex(root: string): Promise<ReadonlyArray<ScanEntryV1> | null> {
+export async function getVerifiedScanIndex(root: string): Promise<{ entries: readonly ScanEntryV1[]; latestChange: number } | null> {
   const normalized = normalizedRoot(root)
   const key = rootKey(normalized)
   let index = indexes.get(key) ?? null
@@ -412,12 +438,17 @@ export async function getVerifiedScanIndex(root: string): Promise<ReadonlyArray<
   }
   if (!index) return null
   if (index.validation) await index.validation
-  if (!index.trusted || index.dirty) return null
+  if (indexes.get(key) !== index) return null
+  if (!index.trusted || index.dirty) {
+    stopIndexWatcher(index)
+    indexes.delete(key)
+    return null
+  }
   index.lastUsedAt = Date.now()
-  return index.entries
+  return { entries: index.entries, latestChange: index.latestChange }
 }
 
-export async function commitVerifiedScanIndex(root: string, entries: ScanEntryV1[], journalId: string | null): Promise<void> {
+export async function commitVerifiedScanIndex(root: string, entries: ScanEntryV1[], journalId: string | null, latestChange = 0): Promise<void> {
   const normalized = normalizedRoot(root)
   const key = rootKey(normalized)
   const previous = indexes.get(key)
@@ -433,6 +464,7 @@ export async function commitVerifiedScanIndex(root: string, entries: ScanEntryV1
   const index: RootIndex = {
     root: normalized,
     entries: entries.slice(),
+    latestChange,
     journalId,
     trusted: false,
     dirty: false,
@@ -445,8 +477,10 @@ export async function commitVerifiedScanIndex(root: string, entries: ScanEntryV1
   indexes.set(key, index)
   await installWatcher(index, true)
   evictIndexes(key)
-  pendingPersistence.add(index)
-  scheduleScanIndexPersistence()
+  if (index.journalId && watchersEnabled && !index.dirty && indexes.get(key) === index) {
+    pendingPersistence.add(index)
+    scheduleScanIndexPersistence()
+  }
 }
 
 /** Delay index writes until the scanner has released the disk. */

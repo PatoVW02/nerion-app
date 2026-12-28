@@ -5,10 +5,10 @@ const MONTHLY_CHECKOUT_URL = import.meta.env.VITE_MONTHLY_CHECKOUT_URL as string
 const LIFETIME_CHECKOUT_URL = import.meta.env.VITE_LIFETIME_CHECKOUT_URL as string
 
 const FEATURES = [
-  { icon: '✦', label: 'Smart Clean', desc: 'Guided review of caches, logs, app leftovers, and security signals' },
-  { icon: '🗑', label: 'Unlimited deletes from app', desc: 'No monthly cap when cleaning directly inside Nerion' },
-  { icon: '⚡', label: 'Background scans', desc: 'Scheduled recurring scans with tray notifications' },
-  { icon: '🤖', label: 'Private AI analysis', desc: 'Per-item explanations and delete recommendations via local Ollama' },
+  { icon: '✦', label: 'Smart Clean', desc: 'Check caches, logs, files left by apps and unusual files' },
+  { icon: '🗑', label: 'Unlimited deletes from app', desc: 'Remove as many items as you want in Nerion' },
+  { icon: '⚡', label: 'Background scans', desc: 'Schedule scans and get alerts' },
+  { icon: '🤖', label: 'AI analysis', desc: 'Find out what files do and what might change if you remove them' },
   { icon: '⚙', label: 'Custom Quick Scan folders', desc: 'Add any folder to your Quick Scan preset' },
 ]
 

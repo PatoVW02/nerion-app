@@ -1,17 +1,28 @@
-import { useState, useCallback, useMemo, useRef, useEffect, type ReactNode } from 'react'
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { Toolbar } from './components/Toolbar'
 import { BottomBar } from './components/BottomBar'
 import { Breadcrumb } from './components/Breadcrumb'
 import { TreemapView } from './components/TreemapView'
 import { ContextMenu } from './components/ContextMenu'
-import { SelectionBar } from './components/SelectionBar'
+import { ScanStart } from './components/ScanStart'
+import { onlyProtectedSkips } from './utils/scan-report'
+import { ScanOverview } from './components/ScanOverview'
+import { CacheBreakdown } from './components/CacheBreakdown'
+import { cacheCoverage } from './utils/cache-coverage'
+import { defaultScanPath, scanLocation, temporaryFiles, temporaryReview, type ResultsView } from './utils/scan-overview'
+import { InspectorDock } from './components/InspectorDock'
+import type { Inspection, PanelName } from './utils/inspector'
 import { InfoPanel } from './components/InfoPanel'
-import { SmartCleanPanel } from './components/SmartCleanPanel'
+import { SmartCleanPanel, type CleanDraft } from './components/SmartCleanPanel'
+import { inDownloads, type DownloadFinding } from '../shared/downloads'
+import type { ReviewRequest } from './utils/cleanup-review'
 import { ReviewPanel } from './components/ReviewPanel'
 import { useNavigation } from './hooks/useNavigation'
 import { useTreeScanner } from './hooks/useTreeScanner'
-import { isAppleMetadata, isCleanableForHome, isDevDependency } from './utils/cleanable'
-import { isCriticalPath, isContentOnlyProtectedRoot } from './utils/criticalPaths'
+import { isDevDependency } from './utils/cleanable'
+import { useCacheGroups } from './hooks/useCacheGroups'
+import { createProjectIndex, groupDependencies } from './utils/project-dependencies'
+import { scanProtection } from '../shared/protection'
 import { DiskEntry, PlatformInfo, type DeleteBatchResult } from './types'
 import { SettingsPanel } from './components/SettingsPanel'
 import type { SettingsTab } from './components/SettingsPanel'
@@ -20,10 +31,12 @@ import { useLicense } from './hooks/useLicense'
 import { UpgradeModal } from './components/UpgradeModal'
 import { LicenseModal } from './components/LicenseModal'
 import { WhatsNewModal } from './components/WhatsNewModal'
-import { getDefaultQuickScanFolders, getQuickScanRootPath, isAutomaticCleanupRoot, resolveQuickFolderPath } from '../shared/policy'
-import { isAbsoluteUiPath, isSameOrDescendantPath, normalizeUiPath, pathBasename, pathParent } from './utils/path'
+import { getDefaultQuickScanFolders, getQuickScanRootPath } from '../shared/policy'
+import { isSameOrDescendantPath, normalizeUiPath } from './utils/path'
 import { usePlatformAppearance } from './hooks/usePlatformAppearance'
-import { canStartFileScan } from './utils/scan-state'
+import { canStartFileScan, quickScanRoots } from './utils/scan-state'
+import { requiresStorageReview } from '../shared/storage-guide'
+import { createCleanupCollector } from '../shared/cleanup-candidates'
 import { isCoveredByRemovedPath } from './utils/deletion-selection'
 
 interface ContextMenuState {
@@ -40,55 +53,17 @@ interface UpdateToastState {
 function getTreeEntries(tree: Map<string, DiskEntry[]>, targetPath: string | null): DiskEntry[] {
   if (!targetPath) return []
 
-  const direct = tree.get(targetPath)
-  if (direct) return direct
-
-  const normalizedTarget = normalizeUiPath(targetPath)
-  for (const [key, entries] of tree) {
-    if (normalizeUiPath(key) === normalizedTarget) return entries
-  }
-
-  return []
-}
-
-/** Mounts children and immediately plays a slide-up-from-bottom entrance. */
-function SlideUpBar({ children }: { children: ReactNode }) {
-  const [entered, setEntered] = useState(false)
-  useEffect(() => {
-    const id = requestAnimationFrame(() => setEntered(true))
-    return () => cancelAnimationFrame(id)
-  }, [])
-  return (
-    <div
-      className="transition-transform duration-300 ease-out"
-      style={{ transform: entered ? 'translateY(0)' : 'translateY(100%)' }}
-    >
-      {children}
-    </div>
-  )
+  return tree.get(normalizeUiPath(targetPath)) ?? []
 }
 
 type ScanMode = 'quick' | 'deep'
-type ScanPhase = 'welcome' | 'departing' | 'active' | 'arriving'
 
-const MIN_PANEL_WIDTH = 220
-const DEFAULT_PANEL_WIDTH = 400
-const PANEL_MAX_RATIO = 0.75
-const MAIN_VIEW_MIN_W = 260
-// Split ratio: fraction of panel height given to InfoPanel (top). 0.5 = equal.
-const DEFAULT_SPLIT = 0.5
-const MIN_SPLIT = 0.2
-const MAX_SPLIT = 0.8
 const FREE_DELETE_LIMIT_PER_MONTH = 15
-
-function getPanelMaxWidth(): number {
-  if (typeof window === 'undefined') return DEFAULT_PANEL_WIDTH
-  return Math.max(MIN_PANEL_WIDTH, Math.floor(window.innerWidth * PANEL_MAX_RATIO) - MAIN_VIEW_MIN_W)
-}
 
 export function App() {
   usePlatformAppearance()
   const [onboardingDone, setOnboardingDone] = useState<boolean | null>(null)
+  const [customizing, setCustomizing] = useState(false)
   const [bootstrapError, setBootstrapError] = useState(false)
 
   const loadBootstrapSettings = useCallback(() => {
@@ -109,7 +84,7 @@ export function App() {
         {bootstrapError ? (
           <div role="alert" className="flex max-w-sm flex-col items-center gap-3 px-6 text-center">
             <p className="text-sm font-medium text-zinc-200">Nerion could not load its settings.</p>
-            <p className="text-xs leading-relaxed text-zinc-500">Check that the app data folder is accessible, then try again.</p>
+            <p className="text-xs leading-relaxed text-zinc-500">Check that you can open the app data folder, then try again.</p>
             <button
               onClick={loadBootstrapSettings}
               className="rounded-md bg-blue-600 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-500"
@@ -127,14 +102,16 @@ export function App() {
     )
   }
 
-  if (!onboardingDone) {
-    return <OnboardingFlow onComplete={() => setOnboardingDone(true)} />
+  if (!onboardingDone && customizing) {
+    return <OnboardingFlow onComplete={() => setOnboardingDone(true)} onSkip={() => setCustomizing(false)} />
   }
 
-  return <AppShell />
+  return <AppShell firstRun={!onboardingDone} onSetup={() => setCustomizing(true)} onDismiss={() => {
+    window.electronAPI.markOnboardingComplete().then(() => setOnboardingDone(true)).catch(() => {})
+  }} />
 }
 
-function AppShell() {
+function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup: () => void; onDismiss: () => void }) {
   const MODAL_SWITCH_DELAY_MS = 200
   const [scanMode, setScanMode] = useState<ScanMode>('quick')
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null)
@@ -177,11 +154,16 @@ function AppShell() {
   useEffect(() => {
     loadInitialData()
   }, [loadInitialData])
-  const [selectedPath, setSelectedPath] = useState('/')
+  const [chosenPath, setChosenPath] = useState<string | null>(null)
+  const platform = platformInfo?.id ?? 'macos'
+  const selectedPath = chosenPath ?? defaultScanPath(homeDir, platform)
   const [rootPath, setRootPath] = useState<string | null>(null)
   const [selectedPaths, setSelectedPaths] = useState<Map<string, DiskEntry>>(new Map())
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
-  const [scanPhase, setScanPhase] = useState<ScanPhase>('welcome')
+  const [options, setOptions] = useState(true)
+  const [view, setView] = useState<ResultsView>('overview')
+  const [showCaches, setShowCaches] = useState(false)
+  const [cacheRefresh, setCacheRefresh] = useState(0)
   const [scanTrigger, setScanTrigger] = useState(0)
 
   const { license, isPremium, activate, deactivate } = useLicense()
@@ -195,14 +177,14 @@ function AppShell() {
     window.electronAPI.getAppVersion().then((version) => {
       setAppVersion(version)
       const lastSeen = localStorage.getItem('nerion:lastSeenWhatsNewVersion')
-      if (lastSeen !== version) setWhatsNewOpen(true)
+      if (firstRun) localStorage.setItem('nerion:lastSeenWhatsNewVersion', version)
+      else if (lastSeen !== version) setWhatsNewOpen(true)
     }).catch(() => {})
   }, [])
 
   // Independent panel states — both can be open simultaneously
   const [infoPanelEntry, setInfoPanelEntry] = useState<DiskEntry | null>(null)
   const [smartCleanOpen, setSmartCleanOpen] = useState(false)
-  const [reviewOpen, setReviewOpen] = useState(false)
   const [confirmedDeletedPaths, setConfirmedDeletedPaths] = useState<Set<string>>(new Set())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsRequestedTab, setSettingsRequestedTab] = useState<SettingsTab | null>(null)
@@ -210,239 +192,162 @@ function AppShell() {
 
   // Smart Clean session state — reset on every new scan
   const prevScanning = useRef(false)
-  const [savedLeftoverSelection, setSavedLeftoverSelection] = useState<Set<string> | null>(null)
+  const [cleanDraft, setCleanDraft] = useState<CleanDraft | null>(null)
 
-  // Resizable right panel
-  const [panelWidth, setPanelWidth] = useState(DEFAULT_PANEL_WIDTH)
-  const [splitRatio, setSplitRatio] = useState(DEFAULT_SPLIT)
-
-  const draggingWidth = useRef(false)
-  const draggingSplit = useRef(false)
-  const dragStartX = useRef(0)
-  const dragStartWidth = useRef(0)
-  const rightPanelRef = useRef<HTMLDivElement>(null)
-
+  const [activePanel, setActivePanel] = useState<PanelName>('clean')
+  const [inspection, setInspection] = useState<Inspection | null>(null)
+  const [review, setReview] = useState<ReviewRequest | null>(null)
+  const reviewOpen = !!review
   const panelVisible = infoPanelEntry !== null || smartCleanOpen
-  const bothOpen = infoPanelEntry !== null && smartCleanOpen
+  const panelsPaused = options || settingsOpen || reviewOpen || licenseOpen || upgradeOpen || whatsNewOpen || !!contextMenu
+  const infoTrigger = useRef<HTMLElement | null>(null)
+
+  const openInfo = useCallback((entry: DiskEntry) => {
+    infoTrigger.current = document.activeElement as HTMLElement | null
+    setInfoPanelEntry(entry)
+    setActivePanel('info')
+  }, [])
+  const closeInfo = useCallback(() => {
+    setInfoPanelEntry(null)
+    setActivePanel('clean')
+    requestAnimationFrame(() => infoTrigger.current?.focus({ preventScroll: true }))
+  }, [])
 
   const { stack, currentPath, navigate, goTo, resetTo } = useNavigation()
 
-  // In quick mode, the allowed folder paths act as a filter for both the block
-  // view and Smart Clean. Deep mode = no filter (null).
-  const quickScanAllowedPaths = useMemo(() => {
-    if (scanMode !== 'quick' || !QUICK_SCAN_PATH) return null
-    const paths = quickScanFolders
-      .map((folder) => resolveQuickFolderPath(folder, homeDir, platformInfo?.id ?? 'macos'))
-      .filter((value): value is string => value !== null)
-      .map((value) => normalizeUiPath(value))
-    return new Set(paths)
-  }, [scanMode, quickScanFolders, QUICK_SCAN_PATH, homeDir, platformInfo])
+  // Snapshot the selected roots at scan start. Settings edits apply on rescan.
+  const configuredRoots = useMemo(
+    () => quickScanRoots(quickScanFolders, homeDir, platformInfo?.id ?? 'macos'),
+    [quickScanFolders, homeDir, platformInfo],
+  )
+  const coveredRoots = useMemo(
+    () => configuredRoots.filter(r => isSameOrDescendantPath(r.path, selectedPath)).length,
+    [configuredRoots, selectedPath],
+  )
+  const [activeRoots, setActiveRoots] = useState<typeof configuredRoots | null>(null)
+  const quickScanPaths = useMemo(() => activeRoots?.map(r => r.path) ?? null, [activeRoots])
+  const canRescan = canStartFileScan(initialDataState === 'ready', scanMode, configuredRoots.map(r => r.path))
 
-  // Paths to actually scan in Quick mode: ~/Library (when predefined Library folders are enabled)
-  // plus any absolute custom paths that live outside of ~/Library.
-  const quickScanPaths = useMemo(() => {
-    if (scanMode !== 'quick' || !QUICK_SCAN_PATH) return null
-    const paths = quickScanFolders
-      .map((folder) => resolveQuickFolderPath(folder, homeDir, platformInfo?.id ?? 'macos'))
-      .filter((value): value is string => value !== null)
-    return paths
-  }, [scanMode, quickScanFolders, QUICK_SCAN_PATH, homeDir, platformInfo])
-
-  const scanStartReady = canStartFileScan(initialDataState === 'ready', scanMode, quickScanPaths)
-
-  const deepScanPaths = useMemo(() => {
-    if (scanMode !== 'deep' || !rootPath || !homeDir) return null
-    if ((platformInfo?.id ?? 'macos') === 'windows') return [rootPath]
-    const trashPath = `${homeDir.replace(/\/+$/, '')}/.Trash`
-    const trashKey = normalizeUiPath(trashPath)
-    const normalizedRoot = normalizeUiPath(rootPath)
-    if (trashKey === normalizedRoot || trashKey.startsWith(normalizedRoot + '/')) return null
-    return [rootPath, trashPath]
-  }, [scanMode, rootPath, homeDir, platformInfo])
-
-  const { tree, scanning, scannedCount, error, summary: scanSummary, suspiciousFindings, removeEntries, cancelScan } = useTreeScanner(
+  const { tree, scanning, scannedCount, error, issues: scanIssues, summary: scanSummary, suspiciousFindings, removeEntries, cancelScan } = useTreeScanner(
     rootPath,
     scanTrigger,
-    scanMode === 'quick' ? quickScanPaths : deepScanPaths
+    quickScanPaths,
+    currentPath,
   )
 
-  // Reverse transition: mount welcome in an "arriving" state, then animate to resting state.
-  useEffect(() => {
-    if (scanPhase !== 'arriving') return
-    const id = requestAnimationFrame(() => setScanPhase('welcome'))
-    return () => cancelAnimationFrame(id)
-  }, [scanPhase])
+  // The Quick Scan root is a virtual list, often spanning multiple volumes.
+  // The overview always describes the scan root, even while browsing a child.
+  const rootEntries = useMemo(() => {
+    if (!activeRoots) return getTreeEntries(tree, rootPath)
+    const removed = [...confirmedDeletedPaths]
+    return activeRoots.filter(root => !removed.length || !isCoveredByRemovedPath(root.path, removed)).map(({ name, path }) => {
+      const children = getTreeEntries(tree, path)
+      return { name, path, sizeKB: children.reduce((sum, e) => sum + e.sizeKB, 0), isDir: true }
+    }).sort((a, b) => b.sizeKB - a.sizeKB)
+  }, [tree, rootPath, activeRoots, confirmedDeletedPaths])
+  const currentEntries = stack.length === 1 ? rootEntries : getTreeEntries(tree, currentPath)
 
-  // At the root level of a quick scan only show the configured subfolders; deep
-  // into the tree (or in deep mode) show everything as normal.
-  const currentEntries = useMemo(() => {
-    const raw = getTreeEntries(tree, currentPath)
-    const filterDeleted = (entries: DiskEntry[]) =>
-      confirmedDeletedPaths.size === 0 ? entries : entries.filter(e => !confirmedDeletedPaths.has(e.path))
-    if (!quickScanAllowedPaths || currentPath !== rootPath) return filterDeleted(raw)
-    // At the quick scan root: Library subfolder entries + home-relative entries + custom absolute entries
-    const libraryEntries = raw.filter(e => quickScanAllowedPaths.has(normalizeUiPath(e.path)))
-    const homeEntries: DiskEntry[] = quickScanFolders
-      .filter(f => !isAbsoluteUiPath(f) && homeDir)
-      .map(f => {
-        const resolvedPath = resolveQuickFolderPath(f, homeDir, platformInfo?.id ?? 'macos')
-        if (!resolvedPath) return null
-        const normalizedResolvedPath = normalizeUiPath(resolvedPath)
-        if (!quickScanAllowedPaths.has(normalizedResolvedPath)) return null
-        const children = getTreeEntries(tree, resolvedPath)
-        const totalKB = children.reduce((s, e) => s + e.sizeKB, 0)
-        return { name: f, path: resolvedPath, sizeKB: totalKB, isDir: true } as DiskEntry
-      })
-      .filter((e): e is DiskEntry => e !== null)
-    const customEntries: DiskEntry[] = quickScanFolders
-      .filter((f) => {
-        if (!isAbsoluteUiPath(f) || !quickScanAllowedPaths.has(normalizeUiPath(f))) return false
-        if (!QUICK_SCAN_PATH) return true
-        return !isSameOrDescendantPath(f, QUICK_SCAN_PATH)
-      })
-      .map(f => {
-        const children = getTreeEntries(tree, f)
-        const totalKB = children.reduce((s, e) => s + e.sizeKB, 0)
-        return { name: pathBasename(f), path: f, sizeKB: totalKB, isDir: true }
-      })
-    return filterDeleted([...libraryEntries, ...homeEntries, ...customEntries].sort((a, b) => b.sizeKB - a.sizeKB))
-  }, [tree, currentPath, rootPath, quickScanAllowedPaths, quickScanFolders, QUICK_SCAN_PATH, homeDir, confirmedDeletedPaths, platformInfo])
+  const protectedOnly = useMemo(() => scanMode === 'deep' &&
+    onlyProtectedSkips(rootPath, platform, homeDir, scanSummary, scanIssues),
+    [scanMode, rootPath, platform, homeDir, scanSummary, scanIssues])
+  const protectionFor = useMemo(() => scanProtection(platform, homeDir, scanIssues, scanSummary?.lockedPaths,
+    (scanSummary?.issueCount ?? 0) > scanIssues.length || scanIssues.some(issue => issue.code === 'invalid-event')),
+    [platform, homeDir, scanIssues, scanSummary])
 
-  const allCleanable = useMemo(() => {
-    const result = new Map<string, DiskEntry>()
-    // Pre-compute prefix list once so the inner loop is cheap
-    const allowedPrefixes = quickScanAllowedPaths ? [...quickScanAllowedPaths] : null
-    const automaticCleanupParents = new Set(
-      (quickScanPaths ?? [])
-        .filter((scanPath) => isAutomaticCleanupRoot(scanPath, platformInfo?.id ?? 'macos', homeDir))
-        .map(normalizeUiPath),
-    )
-
-    // Downloads directories that are the explicit target of this scan (rootPath itself
-    // is a Downloads folder, or a quick-scan path is a Downloads folder).
-    // Their direct children are all treated as cleanable — the whole point of scanning
-    // Downloads is to clean it up.
-    const downloadsParents = new Set<string>()
-    if (rootPath && pathBasename(rootPath).toLowerCase() === 'downloads') {
-      downloadsParents.add(normalizeUiPath(rootPath))
+  const { allCleanable, downloads, manual, overlapsReview, cautionFor } = useMemo(() => {
+    const collector = createCleanupCollector(platformInfo?.id ?? 'macos', homeDir, quickScanPaths, rootPath)
+    // Avoid walking a growing tree on every scanner batch. A parent can only be
+    // evaluated after the scan has reported all protected descendants.
+    if (!scanning) {
+      for (const [folder, entries] of tree) collector.considerFolder(folder, entries)
     }
-    if (quickScanAllowedPaths) {
-      for (const p of quickScanAllowedPaths) {
-        if (pathBasename(p).toLowerCase() === 'downloads') downloadsParents.add(p)
-      }
+    const result = collector.finish()
+    // Empty directories have no selectable contents in Smart Clean.
+    for (const [path, entry] of result.allCleanable) {
+      if (protectionFor(path) || (entry.isDir && !tree.get(normalizeUiPath(path))?.length)) result.allCleanable.delete(path)
     }
-
-    // Direct children of the user's Trash should always be considered cleanable,
-    // but never the Trash folder itself.
-    const trashParents = new Set<string>()
-    if (homeDir && (platformInfo?.id ?? 'macos') === 'macos') {
-      trashParents.add(normalizeUiPath(`${homeDir}/.Trash`))
+    return {
+      ...result,
+      downloads: result.downloads.filter(entry => !protectionFor(entry.path)),
+      manual: result.manual.filter(({ entry }) => !protectionFor(entry.path)),
+      overlapsReview: (path: string) => !!protectionFor(path) || result.overlapsReview(path),
     }
+  }, [tree, scanning, quickScanPaths, rootPath, homeDir, platformInfo, protectionFor])
 
-    for (const entries of tree.values()) {
-      for (const entry of entries) {
-        if (isAppleMetadata(entry)) continue
-        if (isCriticalPath(entry.path, homeDir) && !isContentOnlyProtectedRoot(entry.path, homeDir)) continue
-        const isDev = isDevDependency(entry)
-
-        // Direct children of a targeted Downloads folder are always cleanable
-        const parentDir = pathParent(entry.path)
-        const isDownloadsItem = downloadsParents.size > 0
-          && downloadsParents.has(parentDir)
-          && entry.sizeKB > 0
-        const isTrashItem = trashParents.has(parentDir) && entry.sizeKB > 0
-        const isAutomaticCleanupItem = automaticCleanupParents.has(parentDir) && entry.sizeKB > 0
-
-        if (allowedPrefixes && !isDev && !isDownloadsItem && !isTrashItem && !isAutomaticCleanupItem) {
-          // For regular cache/temp entries: restrict to the quick-scan allowed paths
-          // (e.g. ~/Library/Caches, ~/Library/Logs, custom absolute paths).
-          // Dev dependencies are intentionally exempt from this filter — they have their
-          // own guards (MANAGED_PATH_SUBSTRINGS / SYSTEM_PATH_PREFIXES) and should
-          // surface from anywhere the scanner visited, including non-preset Library
-          // subdirs and any custom quick-scan paths the user has added.
-          const ok = allowedPrefixes.some(p => isSameOrDescendantPath(entry.path, p))
-          if (!ok) continue
-        }
-        const isProtectedRootContentsOnly = isContentOnlyProtectedRoot(entry.path, homeDir)
-        if (isProtectedRootContentsOnly) continue
-
-        if (isCleanableForHome(entry, homeDir) || isDev || isDownloadsItem || isTrashItem || isAutomaticCleanupItem)
-          result.set(entry.path, entry)
-      }
+  const projectIndex = useMemo(() => createProjectIndex(tree, homeDir, scanSummary, scanIssues),
+    [tree, homeDir, scanSummary, scanIssues])
+  const cacheEntries = useMemo(() => manual.filter(({ entry }) => !confirmedDeletedPaths.has(entry.path)),
+    [manual, confirmedDeletedPaths])
+  const inspectingCache = !!infoPanelEntry && cacheEntries.some(item => item.entry.path === infoPanelEntry.path)
+  const checkingCaches = showCaches && !options && view === 'overview' && !scanning
+  const cacheGroups = useCacheGroups(cacheEntries, projectIndex, homeDir, smartCleanOpen || inspectingCache || checkingCaches, cacheRefresh)
+  const cacheInfo = inspectingCache ? cacheGroups.flatMap(group => group.items)
+    .find(item => item.entry.path === infoPanelEntry?.path) : undefined
+  const { systemEntries, devEntries, projectGroups } = useMemo(() => {
+    const systemEntries: DiskEntry[] = []
+    const devEntries: DiskEntry[] = []
+    for (const e of allCleanable.values()) {
+      if (confirmedDeletedPaths.has(e.path)) continue
+      if (isDevDependency(e)) devEntries.push(e)
+      else systemEntries.push(e)
     }
-    return result
-  }, [tree, quickScanAllowedPaths, quickScanPaths, rootPath, homeDir, platformInfo])
+    const projectGroups = devEntries.length
+      ? groupDependencies(devEntries, tree, homeDir, scanSummary, scanIssues, projectIndex)
+      : []
+    return { systemEntries, devEntries, projectGroups }
+  }, [allCleanable, tree, homeDir, scanSummary, scanIssues, confirmedDeletedPaths, projectIndex])
+  const dependencyDetail = useMemo(() => {
+    if (!infoPanelEntry || !isDevDependency(infoPanelEntry)) return undefined
+    for (const project of projectGroups) {
+      const item = project.items.find(i => i.entry.path === infoPanelEntry.path)
+      if (item) return project.name + ' · ' + item.reason
+    }
+    return undefined
+  }, [infoPanelEntry, projectGroups])
+  const downloadEntries = useMemo(() => {
+    const findings = new Set(suspiciousFindings.map(item => item.path))
+    return downloads.filter(entry => !confirmedDeletedPaths.has(entry.path) && !findings.has(entry.path))
+  }, [downloads, suspiciousFindings, confirmedDeletedPaths])
+  const temporary = useMemo(() => temporaryFiles(systemEntries, platform, homeDir, scanSummary,
+    projectIndex.isPartial, suspiciousFindings), [systemEntries, platform, homeDir, scanSummary, projectIndex, suspiciousFindings])
 
-  const cleanableCount = allCleanable.size
+  // Respect items the user explicitly unchecked in Smart Clean.
+  const quickReview = useMemo(() => cleanDraft
+    ? temporary.filter(e => cleanDraft.scan.has(e.path)) : temporary, [temporary, cleanDraft])
 
-  // Notify tray when a manual scan finishes
-  // Use allCleanable so the value matches what Smart Clean's Caches & Temp section shows
-  const allCleanableRef = useRef(allCleanable)
-  allCleanableRef.current = allCleanable
+  const coverage = useMemo(() => {
+    if (platform !== 'macos' || scanning || confirmedDeletedPaths.size) return null
+    const included = new Set(quickReview.map(e => e.path))
+    return cacheCoverage({ home: homeDir, tree, summary: scanSummary, quick: quickReview,
+      groups: cacheGroups, isPartial: projectIndex.isPartial, cautionFor, findings: suspiciousFindings,
+      unchecked: new Set(temporary.filter(e => !included.has(e.path)).map(e => e.path)),
+    })
+  }, [platform, scanning, confirmedDeletedPaths, quickReview, homeDir, tree, scanSummary,
+    cacheGroups, projectIndex, cautionFor, suspiciousFindings, temporary])
+  function switchView(next: ResultsView) {
+    setShowCaches(false)
+    setView(next)
+  }
+
+  // Never advertise installed dependencies as automatically recoverable space.
   useEffect(() => {
     if (prevScanning.current && !scanning && rootPath && scanSummary?.complete && !scanSummary.cancelled) {
-      let foundKB = 0
-      for (const e of allCleanableRef.current.values()) foundKB += e.sizeKB
+      const foundKB = systemEntries.reduce((total, item) => total + item.sizeKB, 0)
       window.electronAPI.notifyManualScanDone(foundKB)
     }
     prevScanning.current = scanning
-  }, [rootPath, scanSummary, scanning])
-
-  // ── Panel drag handlers ────────────────────────────────────────────────────
-
-  const handleWidthDragStart = useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    draggingWidth.current = true
-    dragStartX.current = e.clientX
-    dragStartWidth.current = panelWidth
-  }, [panelWidth])
-
-  const handleSplitDragStart = useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    draggingSplit.current = true
-  }, [])
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (draggingWidth.current) {
-        const delta = dragStartX.current - e.clientX
-        const next = Math.min(getPanelMaxWidth(), Math.max(MIN_PANEL_WIDTH, dragStartWidth.current + delta))
-        setPanelWidth(next)
-      }
-      if (draggingSplit.current && rightPanelRef.current) {
-        const rect = rightPanelRef.current.getBoundingClientRect()
-        const ratio = (e.clientY - rect.top) / rect.height
-        setSplitRatio(Math.min(MAX_SPLIT, Math.max(MIN_SPLIT, ratio)))
-      }
-    }
-    const onUp = () => {
-      draggingWidth.current = false
-      draggingSplit.current = false
-    }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    return () => {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-    }
-  }, [])
-
-  useEffect(() => {
-    const syncPanelWidthToViewport = () => {
-      setPanelWidth((prev) => Math.max(MIN_PANEL_WIDTH, Math.min(getPanelMaxWidth(), prev)))
-    }
-
-    syncPanelWidthToViewport()
-    window.addEventListener('resize', syncPanelWidthToViewport)
-    return () => window.removeEventListener('resize', syncPanelWidthToViewport)
-  }, [])
+  }, [rootPath, scanSummary, scanning, systemEntries])
 
   // ── Scan ──────────────────────────────────────────────────────────────────
 
-  const handleScan = useCallback((pathOverride?: string) => {
-    if (!scanStartReady) return
-    const path = pathOverride ?? (scanMode === 'quick' && QUICK_SCAN_PATH ? QUICK_SCAN_PATH : selectedPath)
+  function handleScan(mode: ScanMode, path = mode === 'quick' ? QUICK_SCAN_PATH : selectedPath) {
+    if (scanning || !path || !canStartFileScan(initialDataState === 'ready', mode, configuredRoots.map(r => r.path))) return
+    if (firstRun) onDismiss()
+    setScanMode(mode)
+    setOptions(false)
+    switchView(mode === 'quick' ? 'overview' : 'map')
     resetTo(path)
+    setActiveRoots(mode === 'quick' ? configuredRoots : null)
     setRootPath(path)
     setScanTrigger(t => t + 1)
     window.electronAPI.updateLastScanPath(path)
@@ -450,68 +355,42 @@ function AppShell() {
     setConfirmedDeletedPaths(new Set())
     setContextMenu(null)
     setInfoPanelEntry(null)
+    setInspection(null)
     setSmartCleanOpen(false)
-    setSavedLeftoverSelection(null)
-  }, [scanStartReady, scanMode, QUICK_SCAN_PATH, selectedPath, resetTo])
+    setCleanDraft(null)
+  }
 
-  /** Triggered by the Scan button on the welcome screen — animates controls out then starts scan. */
-  const handleScanFromWelcome = useCallback(() => {
-    if (!scanStartReady || scanPhase === 'departing') return
-    const effectivePath = scanMode === 'quick' && QUICK_SCAN_PATH ? QUICK_SCAN_PATH : selectedPath
-    setScanPhase('departing')
-    setTimeout(() => {
-      setScanPhase('active')
-      handleScan(effectivePath)
-    }, 320)
-  }, [scanStartReady, scanPhase, handleScan, scanMode, selectedPath, QUICK_SCAN_PATH])
+  const rescan = () => {
+    if (canRescan) handleScan(scanMode, rootPath)
+    else setOptions(true)
+  }
 
-  const handleChooseFolder = useCallback(async () => {
-    if (scanPhase === 'departing') return
+  async function handleChooseFolder() {
     const picked = await window.electronAPI.openDirectory()
-    if (!picked) return
-    setSelectedPath(picked)
+    if (picked) setChosenPath(picked)
+  }
 
-    // If a scan has already completed, clear the previous results and return to
-    // the empty/welcome view until the user starts the next scan.
-    if (scanPhase === 'active' && !scanning) {
-      setScanPhase('arriving')
-      setRootPath(null)
-      resetTo(picked)
-      setSelectedPaths(new Map())
-      setContextMenu(null)
-      setInfoPanelEntry(null)
-      setSmartCleanOpen(false)
-      setSavedLeftoverSelection(null)
-      setReviewOpen(false)
+  useEffect(() => {
+    if (panelsPaused) return
+    const viewShortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
+          (event.key !== '1' && event.key !== '2') || event.defaultPrevented ||
+          (event.target instanceof Element && event.target.closest('input,textarea,[contenteditable=true]'))) return
+      event.preventDefault()
+      switchView(event.key === '1' ? 'overview' : 'map')
     }
-  }, [scanPhase, scanning, resetTo])
-
-  const handleToggleScanMode = useCallback((mode: ScanMode) => {
-    if (mode === scanMode || scanPhase === 'departing') return
-    setScanMode(mode)
-
-    // Switching modes after a completed scan should return to the empty state
-    // and require an explicit Scan click in the new mode.
-    if (scanPhase === 'active' && !scanning) {
-      setScanPhase('arriving')
-      setRootPath(null)
-      resetTo(selectedPath)
-      setSelectedPaths(new Map())
-      setContextMenu(null)
-      setInfoPanelEntry(null)
-      setSmartCleanOpen(false)
-      setSavedLeftoverSelection(null)
-      setReviewOpen(false)
-    }
-  }, [scanMode, scanPhase, scanning, resetTo, selectedPath])
+    window.addEventListener('keydown', viewShortcut)
+    return () => window.removeEventListener('keydown', viewShortcut)
+  }, [panelsPaused])
 
   // ── Navigation ────────────────────────────────────────────────────────────
 
   const handleNavigate = useCallback(
     (entry: DiskEntry) => {
       if (entry.isDir) navigate(entry.path)
+      else openInfo(entry)
     },
-    [navigate]
+    [navigate, openInfo]
   )
 
   // ── Context menu ──────────────────────────────────────────────────────────
@@ -531,63 +410,63 @@ function AppShell() {
     setSelectedPaths((prev) => {
       const next = new Map(prev)
       if (next.has(entry.path)) next.delete(entry.path)
-      else next.set(entry.path, entry)
+      else if (!protectionFor(entry.path)) next.set(entry.path, entry)
       return next
     })
-  }, [contextMenu])
+  }, [contextMenu, protectionFor])
 
   const handleSelectEntry = useCallback((entry: DiskEntry) => {
     setSelectedPaths((prev) => {
       const next = new Map(prev)
       if (next.has(entry.path)) next.delete(entry.path)
-      else next.set(entry.path, entry)
+      else if (!protectionFor(entry.path)) next.set(entry.path, entry)
       return next
     })
-  }, [])
+  }, [protectionFor])
 
   const handleInfo = useCallback(() => {
     if (!contextMenu) return
-    setInfoPanelEntry(contextMenu.entry)
-  }, [contextMenu])
+    openInfo(contextMenu.entry)
+  }, [contextMenu, openInfo])
 
   // ── Smart clean ───────────────────────────────────────────────────────────
 
   const handleSmartClean = useCallback(() => {
+    setActivePanel('clean')
     setSmartCleanOpen(true)
   }, [])
 
-  /** Called by SmartCleanPanel when the user clicks "Review" — replaces the current
-   *  selection with SmartClean's curated set and closes the panel. */
-  const handleSmartCleanReview = useCallback((entries: DiskEntry[]) => {
-    setSelectedPaths(new Map(entries.map(e => [e.path, e])))
-    setSmartCleanOpen(false)
-  }, [])
+  // Keep the draft, inspection and scroll positions when the review is cancelled.
+  const handleSmartCleanReview = useCallback((request: ReviewRequest) => {
+    const entries = request.entries.filter(entry => !protectionFor(entry.path))
+    if (entries.length && isPremium) setReview({ ...request, entries })
+  }, [isPremium, protectionFor])
 
   /** Select or deselect a batch of entries from the list panel. */
   const handleBatchToggle = useCallback((entries: DiskEntry[], select: boolean) => {
     setSelectedPaths((prev) => {
       const next = new Map(prev)
       for (const entry of entries) {
-        if (select) next.set(entry.path, entry)
+        if (select && !protectionFor(entry.path)) next.set(entry.path, entry)
         else next.delete(entry.path)
       }
       return next
     })
-  }, [])
+  }, [protectionFor])
 
   const handleOpenDeleteReview = useCallback(() => {
-    setReviewOpen(true)
-  }, [])
+    setReview({ entries: [...selectedPaths.values()], source: 'files' })
+  }, [selectedPaths])
 
   // ── Trash ─────────────────────────────────────────────────────────────────
 
   /** Called by ReviewPanel after the user confirms. Trashes only the paths they kept selected. */
-  const handleConfirmTrash = useCallback(async (paths: string[], _totalKB: number): Promise<DeleteBatchResult> => {
+  const handleConfirmTrash = useCallback(async (paths: string[], reviewedMode: boolean, checks: DownloadFinding[]): Promise<DeleteBatchResult> => {
     if (paths.length === 0) {
       return { items: [], requestedCount: 0, successfulCount: 0, failedCount: 0, quotaUsed: 0, reclaimedBytes: 0, movedToTrashBytes: 0, error: null }
     }
 
-    const result = await window.electronAPI.trashEntries(paths)
+    const result = await window.electronAPI.trashEntries(paths, reviewedMode, checks)
     const removedPaths = [...new Set(result.items.flatMap((item) =>
       item.operations
         .filter((operation) => ['moved-to-trash', 'permanently-removed', 'already-missing'].includes(operation.status))
@@ -596,6 +475,7 @@ function AppShell() {
 
     if (removedPaths.length > 0) {
       removeEntries(removedPaths)
+      setInfoPanelEntry(previous => previous && isCoveredByRemovedPath(previous.path, removedPaths) ? null : previous)
       setSelectedPaths((previous) => {
         const next = new Map(previous)
         for (const itemPath of next.keys()) {
@@ -606,18 +486,7 @@ function AppShell() {
         return next
       })
       setConfirmedDeletedPaths((previous) => new Set([...previous, ...removedPaths]))
-      setSavedLeftoverSelection(prev => {
-        if (prev === null) return prev
-        const next = new Set(prev)
-        let changed = false
-        for (const itemPath of next) {
-          if (isCoveredByRemovedPath(itemPath, removedPaths)) {
-            next.delete(itemPath)
-            changed = true
-          }
-        }
-        return changed ? next : prev
-      })
+      setCleanDraft(null)
     }
     if (result.quotaUsed > 0) setDeleteQuotaUsed((used) => used + result.quotaUsed)
     if (result.reclaimedBytes > 0) window.electronAPI.notifyCleaned(Math.ceil(result.reclaimedBytes / 1024))
@@ -672,23 +541,23 @@ function AppShell() {
   // Handle "Clean X GB" clicked from tray menu or notification
   useEffect(() => {
     window.electronAPI.onBgCleanRequested((entries) => {
-      const preselected = showDevDeps
-        ? entries
-        : entries.filter((e) => !isDevDependency(e))
-      setSelectedPaths(new Map(preselected.map(e => [e.path, e])))
-      setReviewOpen(true)
-      setScanPhase('active')
+      const preselected = entries.filter(e => homeDir && !inDownloads(e.path, homeDir, platformInfo?.id ?? 'macos') &&
+        !isDevDependency(e) &&
+        !requiresStorageReview(e.path, e.isDir, homeDir, platformInfo?.id ?? 'macos'))
+      if (!preselected.length) return
+      setReview({ entries: preselected, source: 'background' })
     })
     return () => window.electronAPI.removeBgCleanListeners()
-  }, [showDevDeps])
+  }, [homeDir, platformInfo])
 
   // ── Derived ───────────────────────────────────────────────────────────────
 
   const selectedEntries = [...selectedPaths.values()]
   const selectedPathsSet = useMemo(() => new Set(selectedPaths.keys()), [selectedPaths])
-  // Only show the full-width bar outside the treemap view; inside the treemap
-  // the compact bar lives at the bottom of the left panel.
-  const showSelectionBar = selectedEntries.length > 0 && !smartCleanOpen && scanPhase !== 'active'
+  const scanName = scanMode === 'quick' ? 'Quick Scan' : 'Deep Scan'
+  const scope = activeRoots
+    ? activeRoots.length + (activeRoots.length === 1 ? ' folder' : ' folders')
+    : scanLocation(rootPath ?? selectedPath)
 
   // In quick scan, cleanable entries can span multiple roots (~/Library, ~/Downloads,
   // custom absolute paths). Use homeDir as the common ancestor so buildCleanableTree
@@ -702,24 +571,58 @@ function AppShell() {
         setSettingsOpen(true)
       }} />
 
-      {scanPhase === 'active' && stack.length > 0 && (
+      {!options && view === 'map' && stack.length > 0 && (
         <div className="border-b border-white/5">
-          <Breadcrumb stack={stack} onNavigate={goTo} />
+          <Breadcrumb stack={stack} quick={!!activeRoots} onNavigate={goTo} />
         </div>
       )}
 
       {/* Main content row */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0">
-          {scanPhase === 'active' ? (
+        <div className="storage-browser flex-1 min-w-0">
+          {options ? (
+            <ScanStart windows={platform === 'windows'} firstRun={firstRun} setup={onSetup} dismiss={onDismiss}
+              status={initialDataState} folders={configuredRoots.map(r => r.name)} covered={coveredRoots}
+              path={selectedPath} customPath={!!chosenPath} choose={handleChooseFolder} reset={() => setChosenPath(null)}
+              edit={() => { setSettingsRequestedTab('scanning'); setSettingsOpen(true) }}
+              retry={loadInitialData} scan={handleScan} resume={rootPath ? () => setOptions(false) : undefined} />
+          ) : checkingCaches && coverage ? (
+            <CacheBreakdown coverage={coverage} premium={isPremium} onBack={() => setShowCaches(false)}
+              onRefresh={() => setCacheRefresh(n => n + 1)} onReview={handleSmartCleanReview}
+              onQuick={() => handleSmartCleanReview(temporaryReview(quickReview, false))}
+              canReview={!smartCleanOpen} />
+          ) : view === 'overview' ? (
+            <ScanOverview homeDir={homeDir} scanName={scanName} scope={scope} scanning={scanning} scannedCount={scannedCount}
+              summary={scanSummary} issues={scanIssues} protectedOnly={protectedOnly} entries={rootEntries} temporary={quickReview}
+              coverage={coverage} onBreakdown={() => setShowCaches(true)}
+              categories={[
+                ...(downloadEntries.length ? ['Downloads'] : []),
+                ...(cacheEntries.length ? ['Build & app caches'] : []),
+                ...(devEntries.length ? ['Developer projects'] : []),
+                ...(systemEntries.length > temporary.length ? ['Other cleanup'] : []),
+              ]}
+              premium={isPremium} windows={platform === 'windows'} permanent={deleteImmediately}
+              changed={confirmedDeletedPaths.size > 0} cleaning={smartCleanOpen} draft={!!cleanDraft}
+              onRetry={rescan} onMap={() => { goTo(0); setView('map') }} onClean={handleSmartClean}
+              onReview={() => handleSmartCleanReview(temporaryReview(quickReview, platform === 'windows'))}
+              onExplore={entry => {
+                goTo(0)
+                setView('map')
+                handleNavigate(entry)
+              }} />
+          ) : (
             <TreemapView
+              protectionFor={protectionFor} issues={scanIssues} protectedOnly={protectedOnly} summary={scanSummary} windows={platform === 'windows'}
               entries={currentEntries}
+              homeDir={homeDir}
+              virtualRoot={!!activeRoots && stack.length === 1}
               scanning={scanning}
               scannedCount={scannedCount}
-              scanningPath={rootPath ?? undefined}
+              scanningPath={activeRoots && stack.length === 1 ? scope : currentPath ?? undefined}
               error={error}
               selectedPaths={selectedPathsSet}
               onNavigate={handleNavigate}
+              onInfo={openInfo}
               onContextMenu={handleContextMenu}
               onToggleSelect={handleSelectEntry}
               onBatchToggle={handleBatchToggle}
@@ -727,220 +630,98 @@ function AppShell() {
               onDeselect={() => setSelectedPaths(new Map())}
               onContinue={handleOpenDeleteReview}
             />
-          ) : (
-            /* Welcome screen — visible until the first scan animates it away */
-            <div className="flex flex-col items-center justify-center h-full select-none">
-              {(() => {
-                const isWelcomeLeaving = scanPhase === 'departing'
-                const isWelcomeArriving = scanPhase === 'arriving'
-                return (
-              <div
-                className="flex flex-col items-center gap-7 transition-all duration-300 ease-in"
-                style={{
-                  opacity: (isWelcomeLeaving || isWelcomeArriving) ? 0 : 1,
-                  transform: (isWelcomeLeaving || isWelcomeArriving) ? 'translateY(28px)' : 'translateY(0)',
-                }}
-              >
-                {/* Title + subtitle */}
-                <div className="flex flex-col items-center gap-2">
-                  <p className="text-2xl font-semibold tracking-tight text-zinc-200">Nerion</p>
-                  <p className="text-sm text-zinc-500">
-                    {scanMode === 'quick' ? 'Scan common cleanup locations.' : 'Select a folder and scan to see what\'s taking up space.'}
-                  </p>
-                </div>
-
-                {/* Folder + action controls */}
-                <div className="flex flex-col items-center gap-3">
-
-                  {/* Mode toggle */}
-                  <div className="flex items-center gap-0.5 bg-white/[0.05] rounded-lg p-0.5">
-                    {(['quick', 'deep'] as ScanMode[]).map((mode) => (
-                      <button
-                        key={mode}
-                        onClick={() => handleToggleScanMode(mode)}
-                        disabled={scanPhase === 'departing'}
-                        className={['px-4 py-1.5 rounded-md text-xs font-medium transition-colors capitalize disabled:cursor-not-allowed disabled:opacity-40', scanMode === mode ? 'bg-blue-600 text-white' : 'text-zinc-500 hover:text-zinc-300'].join(' ')}
-                      >
-                        {mode}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Folder picker — deep mode only */}
-                  {scanMode === 'deep' ? (
-                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.06]">
-                      <svg className="w-3.5 h-3.5 text-zinc-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
-                      </svg>
-                      <span className="text-xs text-zinc-400 font-mono truncate max-w-[200px]" title={selectedPath}>
-                        {selectedPath === '/' ? 'root' : selectedPath}
-                      </span>
-                      <button
-                        onClick={handleChooseFolder}
-                        disabled={scanPhase === 'departing'}
-                        className="text-[11px] text-zinc-500 hover:text-zinc-300 disabled:cursor-not-allowed disabled:opacity-40 transition-colors ml-1 border-l border-white/10 pl-2"
-                      >
-                        Change
-                      </button>
-                    </div>
-                  ) : (
-                  initialDataState === 'error' ? (
-                    <div role="alert" className="flex items-center gap-2 text-xs text-amber-300/80">
-                      <span>Scan settings could not be loaded.</span>
-                      <button onClick={loadInitialData} className="text-blue-400 hover:text-blue-300">Retry</button>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-zinc-600">
-                      {initialDataState === 'loading'
-                        ? 'Loading scan settings…'
-                        : quickScanFolders.length > 0
-                        ? quickScanFolders.map(f => isAbsoluteUiPath(f) ? pathBasename(f) : f).join(' · ')
-                        : 'No folders selected — configure in Settings'}
-                    </p>
-                  )
-                  )}
-
-                  <button
-                    onClick={handleScanFromWelcome}
-                    disabled={!scanStartReady || scanPhase === 'departing'}
-                    className="px-8 py-2 rounded-md bg-blue-600 hover:bg-blue-500 active:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-sm font-medium text-white transition-colors"
-                  >
-                    Scan
-                  </button>
-                </div>
-              </div>
-                )
-              })()}
-            </div>
           )}
         </div>
 
-        {/* Resizable right panel */}
-        {panelVisible && (
-          <>
-            {/* Horizontal drag handle (left edge of panel) */}
-            <div
-              onMouseDown={handleWidthDragStart}
-              className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-blue-500/40 active:bg-blue-500/60 transition-colors border-l border-white/5"
+        {panelVisible && <div className={options ? 'hidden' : 'contents'}><InspectorDock active={activePanel} onActivate={setActivePanel}
+          clean={smartCleanOpen && (
+            <SmartCleanPanel
+              allCleanable={allCleanable}
+              cacheGroups={cacheGroups}
+              overlapsReview={overlapsReview}
+              fullTree={tree}
+              systemEntries={systemEntries}
+              downloadEntries={downloadEntries}
+              downloadsPartial={!homeDir || projectIndex.isPartial(normalizeUiPath(homeDir + '/Downloads'))}
+              devEntries={devEntries}
+              projectGroups={projectGroups}
+              suspiciousFindings={suspiciousFindings}
+              securityAnalysis={scanSummary?.securityAnalysis ?? null}
+              rootPath={smartCleanRootPath}
+              homeDir={homeDir}
+              autoSelectDevDependencies={showDevDeps}
+              onInfo={openInfo}
+              inspectedPath={infoPanelEntry?.path}
+              onInspection={setInspection}
+              escapeEnabled={!panelsPaused && (!infoPanelEntry || activePanel === 'clean')}
+              onRevealInFinder={window.electronAPI.revealInFileManager}
+              onReview={handleSmartCleanReview}
+              initialDraft={cleanDraft}
+              isPremium={isPremium}
+              onUpgrade={() => setUpgradeOpen(true)}
+              confirmedDeletedPaths={confirmedDeletedPaths}
+              onClose={draft => {
+                setCleanDraft(draft)
+                setInspection(null)
+                setSmartCleanOpen(false)
+                setActivePanel('info')
+              }}
             />
-
-            <div
-              ref={rightPanelRef}
-              style={{ width: panelWidth }}
-              className="shrink-0 flex flex-col h-full overflow-hidden"
-            >
-              {/* Info panel — always top slot; flex proportion changes when both are open */}
-              {infoPanelEntry && (
-                <div
-                  className="min-h-0 overflow-hidden"
-                  style={{ flex: bothOpen ? splitRatio : 1 }}
-                >
-                  <InfoPanel
-                    entry={infoPanelEntry}
-                    isSelected={selectedPaths.has(infoPanelEntry.path)}
-                    isPremium={isPremium}
-                    onClose={() => setInfoPanelEntry(null)}
-                    onUpgrade={() => setUpgradeOpen(true)}
-                    onToggleSelect={(entry) => {
-                      setSelectedPaths((prev) => {
-                        const next = new Map(prev)
-                        if (next.has(entry.path)) next.delete(entry.path)
-                        else next.set(entry.path, entry)
-                        return next
-                      })
-                    }}
-                  />
-                </div>
-              )}
-
-              {/* Vertical drag handle — only when both are open */}
-              {bothOpen && (
-                <div
-                  onMouseDown={handleSplitDragStart}
-                  className="h-1 shrink-0 cursor-row-resize bg-transparent hover:bg-blue-500/40 active:bg-blue-500/60 transition-colors border-t border-white/5"
-                />
-              )}
-
-              {/* Smart Clean panel — always bottom slot */}
-              {smartCleanOpen && (
-                <div
-                  className="min-h-0 overflow-hidden"
-                  style={{ flex: bothOpen ? 1 - splitRatio : 1 }}
-                >
-                  <SmartCleanPanel
-                    allCleanable={allCleanable}
-                    fullTree={tree}
-                    suspiciousFindings={suspiciousFindings}
-                    securityAnalysis={scanSummary?.securityAnalysis ?? null}
-                    rootPath={smartCleanRootPath}
-                    homeDir={homeDir}
-                    autoSelectDevDependencies={showDevDeps}
-                    onInfo={setInfoPanelEntry}
-                    onRevealInFinder={(p) => window.electronAPI.revealInFileManager(p)}
-                    onReview={handleSmartCleanReview}
-                    initialLeftoverSelection={savedLeftoverSelection}
-                    isPremium={isPremium}
-                    onUpgrade={() => setUpgradeOpen(true)}
-                    confirmedDeletedPaths={confirmedDeletedPaths}
-                    onClose={(leftoverSel) => {
-                      setSavedLeftoverSelection(leftoverSel)
-                      setSmartCleanOpen(false)
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-          </>
-        )}
+          )}
+          info={infoPanelEntry && (
+            <InfoPanel
+              protection={protectionFor(infoPanelEntry.path)}
+              key={infoPanelEntry.path}
+              caution={cautionFor(infoPanelEntry.path)}
+              settingsOpen={settingsOpen}
+              homeDir={homeDir}
+              scanComplete={scanSummary?.complete === true && !scanning}
+              entry={infoPanelEntry}
+              isSelected={selectedPaths.has(infoPanelEntry.path)}
+              cache={cacheInfo}
+              dependencyDetail={dependencyDetail}
+              paired={smartCleanOpen}
+              inspection={smartCleanOpen && inspection?.path === infoPanelEntry.path ? inspection : undefined}
+              escapeEnabled={!panelsPaused && (!smartCleanOpen || activePanel === 'info')}
+              isPremium={isPremium}
+              onClose={closeInfo}
+              onUpgrade={() => setUpgradeOpen(true)}
+              onToggleSelect={handleSelectEntry}
+            />
+          )}
+        /></div>}
       </div>
 
-      {showSelectionBar && (
-        <SelectionBar
-          selectedEntries={selectedEntries}
-          onDeselect={() => setSelectedPaths(new Map())}
-          onContinue={handleOpenDeleteReview}
-        />
-      )}
-
-      {reviewOpen && (
+      {review && (
         <ReviewPanel
-          entries={selectedEntries}
+          request={review}
+          homeDir={homeDir}
+          tree={tree}
+          partial={review.source !== 'background' && scanSummary?.complete !== true}
           isPremium={isPremium}
           remainingQuota={FREE_DELETE_LIMIT_PER_MONTH - deleteQuotaUsed}
           onConfirm={handleConfirmTrash}
           deleteImmediately={deleteImmediately}
-          confirmedDeletedPaths={confirmedDeletedPaths}
-          onCancel={() => setReviewOpen(false)}
+          onCancel={() => { setReview(null) }}
           onDone={() => {
-            setReviewOpen(false)
+            setReview(null)
             setSmartCleanOpen(false)
-            setSelectedPaths(new Map())
+            setInspection(null)
+            setCleanDraft(null)
+            if (review.source === 'files') setSelectedPaths(new Map())
           }}
           onUpgradeClick={() => {
-            setReviewOpen(false)
+            setReview(null)
             setUpgradeOpen(true)
           }}
         />
       )}
 
-      {scanPhase === 'active' && (
-        <SlideUpBar>
-          <BottomBar
-            selectedPath={selectedPath}
-            scanningPath={rootPath ?? undefined}
-            scanning={scanning}
-            scannedCount={scannedCount}
-            cleanableCount={cleanableCount}
-            scanMode={scanMode}
-            quickScanFolders={quickScanFolders}
-            isPremium={isPremium}
-            onScan={() => handleScan()}
-            onCancelScan={cancelScan}
-            onChangeFolder={handleChooseFolder}
-            onSmartClean={handleSmartClean}
-            onToggleScanMode={handleToggleScanMode}
-          />
-        </SlideUpBar>
+      {!options && (
+        <BottomBar view={view} onView={switchView} scanning={scanning} scanName={scanName}
+          premium={isPremium} cleaning={smartCleanOpen} canRescan={canRescan}
+          onScan={rescan} onCancelScan={cancelScan} onOptions={() => setOptions(true)}
+          onSmartClean={handleSmartClean} />
       )}
 
       {contextMenu && (
@@ -949,8 +730,8 @@ function AppShell() {
           y={contextMenu.y}
           isDir={contextMenu.entry.isDir}
           isSelected={selectedPaths.has(contextMenu.entry.path)}
-          isCritical={isCriticalPath(contextMenu.entry.path)}
-          canSelect={!isCriticalPath(contextMenu.entry.path) || isContentOnlyProtectedRoot(contextMenu.entry.path)}
+          isCritical={!!protectionFor(contextMenu.entry.path)}
+          canSelect={!protectionFor(contextMenu.entry.path)}
           onRevealInFinder={handleRevealInFinder}
           onToggleSelect={handleToggleSelect}
           onInfo={handleInfo}

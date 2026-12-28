@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef, useCallback, type FormEvent } from 'react'
+import { localModelName, OPENAI_MODEL } from '../../shared/analysis'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { AiCapabilities, NerionSettings, OllamaModel, LicenseInfo, PlatformInfo, UpdaterStatusEvent } from '../types'
+import { NerionSettings, OllamaModel, LicenseInfo, PlatformInfo, UpdaterStatusEvent } from '../types'
 import { formatSize } from '../utils/format'
 import { pathsEqual } from '../utils/path'
 import { HeaderFrame } from './HeaderFrame'
@@ -64,6 +65,7 @@ const INTERVALS = [
 ]
 
 const RECOMMENDED_MODELS = [
+  { name: 'qwen3.5:4b', display: 'Qwen 3.5 4B', size: '4.0 GB' },
   { name: 'llama3.2', display: 'Llama 3.2', size: '2.0 GB' },
   { name: 'llama3.1', display: 'Llama 3.1', size: '4.7 GB' },
   { name: 'mistral',  display: 'Mistral',   size: '4.1 GB' },
@@ -180,19 +182,27 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
   const [notifPolling, setNotifPolling] = useState(false)
 
   // AI state
-  const [aiEnabled, setAiEnabled] = useState(() => localStorage.getItem('nerion:aiHidden') !== 'true')
-  const [aiMode, setAiMode] = useState<'cloud' | 'ollama'>('ollama')
-  const [aiCapabilities, setAiCapabilities] = useState<AiCapabilities>({ cloudAvailable: false, cloudSource: null, cloudConfigurable: false })
-  const [cloudApiKey, setCloudApiKey] = useState('')
-  const [cloudCredentialBusy, setCloudCredentialBusy] = useState(false)
-  const [cloudCredentialError, setCloudCredentialError] = useState<string | null>(null)
+  const [aiEnabled, setAiEnabled] = useState(false)
+  const [aiMode, setAiMode] = useState<'cloud' | 'ollama' | null>(null)
+  const [cloudOnline, setCloudOnline] = useState<boolean | null>(null)
+  const [cloudRetry, setCloudRetry] = useState(0)
+  useEffect(() => {
+    if (activeTab !== 'ai' || !aiEnabled || !isPremium || aiMode !== 'cloud') return
+    let current = true
+    setCloudOnline(null)
+    window.electronAPI.cloudAiStatus().then(online => {
+      if (current) setCloudOnline(online)
+    }).catch(() => { if (current) setCloudOnline(false) })
+    return () => { current = false }
+  }, [activeTab, aiEnabled, isPremium, aiMode, cloudRetry])
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus>('idle')
   const [installedModels, setInstalledModels] = useState<OllamaModel[]>([])
   const [pullingModel, setPullingModel] = useState<string | null>(null)
   const [pullProgress, setPullProgress] = useState<number | null>(null)
   const [pullStatus, setPullStatus] = useState('')
   const [pullError, setPullError] = useState<string | null>(null)
-  const quickFolderOptions = platformInfo?.quickScanOptions ?? []
+  const quickFolderOptions = [...(platformInfo?.quickScanOptions ?? [])].sort((a, b) =>
+    Number(platformInfo?.quickScanDefaults.includes(b.name)) - Number(platformInfo?.quickScanDefaults.includes(a.name)))
 
   useEffect(() => {
     const appRoot = document.getElementById('root')
@@ -222,9 +232,11 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
   settingsRef.current = settings
 
   useEffect(() => {
-    window.electronAPI.getSettings().then(setSettings).catch(() => {})
+    window.electronAPI.getSettings().then(s => {
+      setSettings(s)
+      setAiEnabled(!!s.aiMode && s.automaticAnalysis === s.aiMode)
+    }).catch(() => {})
     window.electronAPI.getLoginItem().then(setLoginItem).catch(() => {})
-    window.electronAPI.getAiCapabilities().then(setAiCapabilities).catch(() => {})
     window.electronAPI.getAiMode().then(setAiMode).catch(() => {})
     window.electronAPI.isUpdateReadyToInstall().then(setUpdateReadyToInstall).catch(() => {})
     if (window.electronAPI.getAppVersion) {
@@ -475,8 +487,8 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
       const outcome = await window.electronAPI.runBgScanNow()
       const updated = await window.electronAPI.getSettings()
       setSettings(updated)
-      if (outcome === 'deferred') setBackgroundRunMessage('A foreground or background scan is already running.')
-      else if (outcome === 'cancelled') setBackgroundRunMessage('The scan was interrupted and will be retried later.')
+      if (outcome === 'deferred') setBackgroundRunMessage('A scan is already running.')
+      else if (outcome === 'cancelled') setBackgroundRunMessage('The scan stopped. Nerion will try again later.')
       else if (outcome === 'disabled') setBackgroundRunMessage('A paid license is required for background scanning.')
     } catch {
       setBackgroundRunMessage('The background scan could not be started.')
@@ -560,60 +572,20 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
     await window.electronAPI.setLoginItem(next)
   }
 
-  function toggleAI() {
+  async function toggleAI() {
+    if (!aiMode) return
     const next = !aiEnabled
+    await window.electronAPI.setAiMode(aiMode, next)
     setAiEnabled(next)
-    if (next) {
-      localStorage.removeItem('nerion:aiHidden')
-    } else {
-      localStorage.setItem('nerion:aiHidden', 'true')
-      setOllamaStatus('idle')
-    }
+    if (!next) setOllamaStatus('idle')
   }
 
   async function handleAiModeChange(mode: 'cloud' | 'ollama') {
-    const effectiveMode = await window.electronAPI.setAiMode(mode)
+    const effectiveMode = await window.electronAPI.setAiMode(mode, aiEnabled)
     setAiMode(effectiveMode)
     // When switching to Ollama, kick off a status check if AI is enabled
     if (effectiveMode === 'ollama' && aiEnabled) checkOllama()
     else setOllamaStatus('idle')
-  }
-
-  async function connectCloudAi(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const apiKey = cloudApiKey.trim()
-    if (!apiKey) {
-      setCloudCredentialError('Enter an OpenAI API key.')
-      return
-    }
-    setCloudApiKey('')
-    setCloudCredentialBusy(true)
-    setCloudCredentialError(null)
-    try {
-      const capabilities = await window.electronAPI.configureCloudAi(apiKey)
-      setAiCapabilities(capabilities)
-      setAiMode('cloud')
-      setOllamaStatus('idle')
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'The OpenAI key could not be verified.'
-      setCloudCredentialError(message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, ''))
-    } finally {
-      setCloudCredentialBusy(false)
-    }
-  }
-
-  async function disconnectCloudAi() {
-    setCloudCredentialBusy(true)
-    setCloudCredentialError(null)
-    try {
-      const capabilities = await window.electronAPI.removeCloudAiCredential()
-      setAiCapabilities(capabilities)
-      if (!capabilities.cloudAvailable) setAiMode('ollama')
-    } catch {
-      setCloudCredentialError('The stored OpenAI key could not be removed.')
-    } finally {
-      setCloudCredentialBusy(false)
-    }
   }
 
   async function setActiveModel(modelName: string) {
@@ -643,7 +615,7 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
     (r) => !installedModels.some((m) => m.name === r.name || m.name.startsWith(r.name + ':'))
   )
 
-  const activeModel = settings?.preferredOllamaModel ?? installedModels[0]?.name ?? null
+  const activeModel = localModelName(installedModels, settings?.preferredOllamaModel ?? null)
 
   return createPortal(
     <div
@@ -786,7 +758,7 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
               <div className="min-w-0">
                 <p className="text-sm text-zinc-200 font-medium">Auto-scan &amp; notify</p>
                 <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
-                  Scan your computer periodically and send a notification when there's space to reclaim.
+                  Nerion can scan in the background and tell you when it finds space to free up.
                 </p>
               </div>
               <Toggle on={!!bg?.enabled} onClick={toggleBgEnabled} label="Automatic background scanning" disabled={saving} />
@@ -828,7 +800,7 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
                 {bg?.lastScanTime && (
                   <p className={['text-xs mt-0.5', bg.lastScanComplete === false ? 'text-amber-400/80' : 'text-zinc-600'].join(' ')}>
                     {bg.lastScanComplete === false
-                      ? `Incomplete${bg.lastScanIssueCount > 0 ? ` · ${bg.lastScanIssueCount} scan ${bg.lastScanIssueCount === 1 ? 'issue' : 'issues'}` : bg.lastScanError ? ` · ${bg.lastScanError}` : ''}${totalKB > 0 ? ` · Found ${formatSize(totalKB)} in partial results` : ''}`
+                      ? `Partial results${bg.lastScanError ? ` · ${bg.lastScanError}` : ''}${totalKB > 0 ? ` · Found ${formatSize(totalKB)}` : ''}`
                       : totalKB > 0 ? `Found ${formatSize(totalKB)} cleanable` : 'Nothing found'}
                   </p>
                 )}
@@ -866,137 +838,48 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
             {/* Enable toggle */}
             <div className="flex items-start justify-between gap-4 px-4 py-4">
               <div className="min-w-0">
-                <p className="text-sm text-zinc-200 font-medium">Enable AI analysis</p>
+                <p className="text-sm text-zinc-200 font-medium">Explain items automatically</p>
                 <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
-                  Explains files and recommends what's safe to delete.
+                  When you open Info, Nerion shares the item’s location, file details and a little text from up to five project or cache files with {aiMode === 'ollama' ? 'Ollama on this device' : 'Nerion and OpenAI'}. Sensitive text may still be included.
                 </p>
               </div>
               <Toggle on={aiEnabled} onClick={toggleAI} label="AI analysis" />
             </div>
 
-            {/* AI mode selector */}
-            {aiEnabled && (
+            {/* Choose where data goes before turning on automatic analysis. */}
+            {aiMode && (
               <div className="px-4 py-4 flex flex-col gap-2">
-                <p className="text-[10px] font-semibold text-zinc-600 uppercase tracking-widest mb-1">AI Provider</p>
+                <p className="text-[10px] font-semibold text-zinc-600 uppercase tracking-widest mb-1">Choose your AI</p>
                 <div className="flex gap-2">
-                  <button
-                    onClick={() => handleAiModeChange('cloud')}
-                    disabled={!aiCapabilities.cloudAvailable}
-                    aria-describedby={!aiCapabilities.cloudAvailable ? 'cloud-ai-status' : undefined}
-                    className={[
-                      'flex-1 flex flex-col items-start gap-1 px-3 py-3 rounded-xl border transition-all text-left',
-                      !aiCapabilities.cloudAvailable
-                        ? 'border-white/[0.05] bg-white/[0.015] opacity-60 cursor-not-allowed'
-                        : aiMode === 'cloud'
-                          ? 'border-blue-500/40 bg-blue-600/10'
-                          : 'border-white/[0.07] bg-white/[0.02] hover:bg-white/[0.04]'
-                    ].join(' ')}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <div className={['w-1.5 h-1.5 rounded-full shrink-0', aiMode === 'cloud' ? 'bg-blue-400' : 'bg-zinc-600'].join(' ')} />
-                      <span className={['text-xs font-semibold', aiMode === 'cloud' ? 'text-zinc-200' : 'text-zinc-400'].join(' ')}>
-                        OpenAI (cloud)
-                      </span>
-                      {!aiCapabilities.cloudAvailable && (
-                        <span className="ml-1 px-1 py-0.5 rounded text-[9px] font-semibold bg-white/[0.06] text-zinc-500 uppercase tracking-wide">
-                          Setup needed
+                  {(['cloud', 'ollama'] as const).map(provider => {
+                    const selected = aiMode === provider
+                    return (
+                      <button key={provider} aria-pressed={selected}
+                        onClick={() => handleAiModeChange(provider)}
+                        disabled={!isPremium}
+                        className={['flex-1 min-w-0 flex flex-col items-start gap-1 px-3 py-3 rounded-xl border transition-all text-left',
+                          selected ? 'border-blue-500/40 bg-blue-600/10' : 'border-white/[0.07] bg-white/[0.02] hover:bg-white/[0.04]'
+                        ].join(' ')}
+                      >
+                        <span className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+                          <span className={['w-1.5 h-1.5 rounded-full shrink-0', selected ? 'bg-blue-400' : 'bg-zinc-600'].join(' ')} />
+                          {provider === 'cloud' ? 'Nerion Cloud AI' : 'Local AI'}
                         </span>
-                      )}
-                    </div>
-                    <p id={!aiCapabilities.cloudAvailable ? 'cloud-ai-status' : undefined} className="text-[11px] text-zinc-600 leading-snug">
-                      {aiCapabilities.cloudAvailable
-                        ? aiCapabilities.cloudSource === 'user' ? 'Your encrypted OpenAI key' : 'Online analysis through Nerion'
-                        : 'Connect your OpenAI API key below'}
-                    </p>
-                  </button>
-
-                  {/* Local Ollama option */}
-                  <button
-                    onClick={() => handleAiModeChange('ollama')}
-                    className={[
-                      'flex-1 flex flex-col items-start gap-1 px-3 py-3 rounded-xl border transition-all text-left',
-                      aiMode === 'ollama'
-                        ? 'border-blue-500/40 bg-blue-600/10'
-                        : 'border-white/[0.07] bg-white/[0.02] hover:bg-white/[0.04]'
-                    ].join(' ')}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <div className={['w-1.5 h-1.5 rounded-full shrink-0', aiMode === 'ollama' ? 'bg-blue-400' : 'bg-zinc-600'].join(' ')} />
-                      <span className={['text-xs font-semibold', aiMode === 'ollama' ? 'text-zinc-200' : 'text-zinc-400'].join(' ')}>
-                        Local AI
-                      </span>
-                      {!aiCapabilities.cloudAvailable && (
-                        <span className="ml-1 px-1 py-0.5 rounded text-[9px] font-semibold bg-blue-500/20 text-blue-400 uppercase tracking-wide">
-                          Private
+                        <span className="text-[11px] leading-snug text-zinc-400">
+                          {provider === 'cloud' ? 'OpenAI · ' + OPENAI_MODEL : 'Ollama · On this device'}
                         </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-zinc-600 leading-snug">
-                      Via Ollama · stays on your device
-                    </p>
-                  </button>
+                      </button>
+                    )
+                  })}
                 </div>
-
-                {aiCapabilities.cloudSource !== 'runtime' && (
-                  <div className="mt-1 rounded-lg border border-white/[0.06] bg-black/10 p-3">
-                    {aiCapabilities.cloudSource === 'user' ? (
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-zinc-300">OpenAI key connected</p>
-                          <p className="mt-0.5 text-[10px] leading-relaxed text-zinc-600">
-                            Protected by your operating system. API usage is billed to your OpenAI account.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={disconnectCloudAi}
-                          disabled={cloudCredentialBusy}
-                          className="shrink-0 rounded-md border border-white/[0.08] px-2.5 py-1.5 text-[10px] text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 disabled:opacity-50"
-                        >
-                          Remove key
-                        </button>
-                      </div>
-                    ) : aiCapabilities.cloudConfigurable ? (
-                      <form onSubmit={connectCloudAi} className="flex flex-col gap-2">
-                        <div className="flex gap-2">
-                          <label htmlFor="openai-api-key" className="sr-only">OpenAI API key</label>
-                          <input
-                            id="openai-api-key"
-                            type="password"
-                            value={cloudApiKey}
-                            onChange={(event) => setCloudApiKey(event.target.value)}
-                            placeholder="sk-proj-…"
-                            autoComplete="off"
-                            spellCheck={false}
-                            disabled={cloudCredentialBusy}
-                            className="min-w-0 flex-1 rounded-md border border-white/[0.08] bg-black/20 px-2.5 py-1.5 font-mono text-[11px] text-zinc-300 outline-none placeholder:text-zinc-700 focus:border-blue-500/40 disabled:opacity-50"
-                          />
-                          <button
-                            type="submit"
-                            disabled={cloudCredentialBusy || cloudApiKey.trim().length === 0}
-                            className="shrink-0 rounded-md bg-blue-600 px-3 py-1.5 text-[10px] font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            {cloudCredentialBusy ? 'Verifying…' : 'Connect'}
-                          </button>
-                        </div>
-                        <p className="text-[10px] leading-relaxed text-zinc-600">
-                          Only the selected item's name, path, type, and size are sent to OpenAI; file contents are never uploaded.{' '}
-                          <button
-                            type="button"
-                            onClick={() => window.electronAPI.openExternal('https://platform.openai.com/api-keys')}
-                            className="text-blue-400/80 hover:text-blue-300"
-                          >
-                            Create a key
-                          </button>
-                        </p>
-                      </form>
-                    ) : (
-                      <p className="text-[10px] leading-relaxed text-amber-300/70">
-                        Secure credential storage is unavailable on this device, so OpenAI cannot be configured safely.
+                {aiMode === 'cloud' && (
+                  <div className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+                    <p>Cloud AI is part of Premium. Choose Local AI to keep your data on this device.</p>
+                    {cloudOnline === false && (
+                      <p role="status" className="mt-2 text-amber-300">
+                        Nerion Cloud AI is temporarily unavailable.{' '}
+                        <button className="underline" onClick={() => setCloudRetry(n => n + 1)}>Try again</button>
                       </p>
-                    )}
-                    {cloudCredentialError && (
-                      <p role="alert" className="mt-2 text-[10px] leading-relaxed text-red-300/80">{cloudCredentialError}</p>
                     )}
                   </div>
                 )}
@@ -1043,9 +926,7 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
                       <div className="px-4 py-3 flex flex-col gap-1">
                         <p className="text-[10px] font-semibold text-zinc-600 uppercase tracking-widest mb-2">Installed</p>
                         {installedModels.map((model) => {
-                          const isActive = activeModel === model.name ||
-                            (activeModel && model.name.startsWith(activeModel + ':')) ||
-                            (activeModel && activeModel.startsWith(modelShortName(model.name)))
+                          const isActive = activeModel === model.name
                           return (
                             <button
                               key={model.name}
@@ -1149,76 +1030,25 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
           <section>
             <div className="flex flex-col gap-6">
               <div>
-                <p className="text-[10px] font-semibold text-zinc-600 uppercase tracking-widest mb-3">Development Dependencies</p>
-                <div className="rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                  <div className="flex items-start justify-between gap-4 px-4 py-4">
-                    <div className="min-w-0">
-                      <p className="text-sm text-zinc-200 font-medium">Auto-select development dependencies</p>
-                      <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
-                        Development dependencies are always shown in Smart Clean. Enable this to pre-select <span className="font-mono text-zinc-400">node_modules</span>, virtual environments, and other dev artifacts automatically.
-                      </p>
-                    </div>
-                    <Toggle on={!!settings?.showDevDependencies} onClick={toggleDevDeps} label="Auto-select development dependencies" />
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <p className="text-[10px] font-semibold text-zinc-600 uppercase tracking-widest mb-3">Deletion Mode</p>
-                <div className="rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                  <div className="flex items-start justify-between gap-4 px-4 py-4">
-                    <div className="min-w-0">
-                      <p className="text-sm text-zinc-200 font-medium">Delete items immediately</p>
-                      <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
-                        Permanently deletes selected items instead of moving them to the Trash. Use with caution: deleted items cannot be restored from Trash.
-                      </p>
-                    </div>
-                    <Toggle on={!!settings?.deleteImmediately} onClick={toggleDeleteMode} label="Delete items immediately" />
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <p className="text-[10px] font-semibold text-zinc-600 uppercase tracking-widest mb-3">Performance</p>
-                <div className="rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                  <div className="flex items-start justify-between gap-4 px-4 py-4">
-                    <div className="min-w-0">
-                      <p className="text-sm text-zinc-200 font-medium">Keep local scan diagnostics</p>
-                      <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
-                        Records scan duration, item counts, and index usage on this computer to help diagnose slow scans. File names and paths are never included or transmitted.
-                      </p>
-                    </div>
-                    <Toggle
-                      on={!!settings?.localPerformanceDiagnostics}
-                      onClick={toggleLocalPerformanceDiagnostics}
-                      label="Keep local scan diagnostics"
-                      disabled={!settings}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <p className="text-[10px] font-semibold text-zinc-600 uppercase tracking-widest mb-3">Quick Scan Folders</p>
                 <div className="rounded-xl bg-white/[0.03] border border-white/[0.06]">
                   <div className="px-4 py-4">
                     <div className="mb-3">
                       <p className="text-sm text-zinc-200 font-medium">Quick Scan folders</p>
-                      <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
-                        Choose which folders are scanned and shown in Quick Scan mode.
+                      <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                        Choose where to look. Scanning a folder never deletes its contents.
                       </p>
                     </div>
 
                     <div className="flex flex-col gap-0.5">
                       <div className="px-2 pt-1 pb-1">
-                        <p className="text-[10px] font-semibold text-zinc-600 uppercase tracking-widest">Predefined folders</p>
+                        <p className="text-[10px] font-semibold text-zinc-400 uppercase tracking-widest">Predefined folders</p>
                       </div>
 
                       {quickFolderOptions.map(({ name, desc }) => {
                         const checked = quickScanFolders.includes(name)
                         return (
                           <button
-                            key={name}
+                            key={name} role="checkbox" aria-checked={checked}
                             onClick={() => toggleQuickFolder(name)}
                             className="flex items-center gap-3 w-full px-2 py-2 rounded-lg hover:bg-white/[0.04] transition-colors text-left"
                           >
@@ -1234,14 +1064,14 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
                             </div>
                             <div className="min-w-0">
                               <span className="text-xs font-medium text-zinc-300">{name}</span>
-                              <span className="text-xs text-zinc-600 ml-2">{desc}</span>
+                              <span className="text-xs text-zinc-400 ml-2">{desc}</span>
                             </div>
                           </button>
                         )
                       })}
 
                       <div className="flex items-center justify-between px-2 pt-3 pb-1 mt-1 border-t border-white/[0.06]">
-                        <p className="text-[10px] font-semibold text-zinc-600 uppercase tracking-widest">Custom folders</p>
+                        <p className="text-[10px] font-semibold text-zinc-400 uppercase tracking-widest">Custom folders</p>
                         <span className="px-1.5 py-0.5 rounded-full text-[9px] leading-none font-semibold tracking-wide bg-violet-500/20 text-violet-300">
                           PRO
                         </span>
@@ -1255,8 +1085,8 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
                           return (
                             <div key={folderPath} className="flex items-center gap-3 w-full px-2 py-2 rounded-lg hover:bg-white/[0.04] transition-colors">
                               <button
-                                onClick={() => toggleCustomFolder(folderPath)}
-                                className="shrink-0"
+                                onClick={() => toggleCustomFolder(folderPath)} role="checkbox" aria-checked={enabled}
+                                aria-label={folderPath} className="shrink-0"
                               >
                                 <div className={[
                                   'w-4 h-4 rounded border flex items-center justify-center transition-colors',
@@ -1278,7 +1108,7 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
                               </button>
                               <button
                                 onClick={() => removeCustomFolder(folderPath)}
-                                className="text-zinc-600 hover:text-red-400 transition-colors shrink-0 ml-1"
+                                className="text-zinc-400 hover:text-red-400 transition-colors shrink-0 ml-1"
                                 title="Remove"
                               >
                                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1295,14 +1125,64 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
                           className="flex items-center gap-2 px-2 py-2 rounded-lg hover:bg-white/[0.04] transition-colors text-left mt-0.5"
                         >
                           <div className="w-4 h-4 rounded border border-dashed border-zinc-600 shrink-0 flex items-center justify-center">
-                            <svg className="w-2.5 h-2.5 text-zinc-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <svg className="w-2.5 h-2.5 text-zinc-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
                             </svg>
                           </div>
-                          <span className="text-xs text-zinc-500">Add folder…</span>
+                          <span className="text-xs text-zinc-400">Add folder…</span>
                         </button>
                       </div>
                     </div>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[10px] font-semibold text-zinc-400 uppercase tracking-widest mb-3">Project packages</p>
+                <div className="rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                  <div className="flex items-start justify-between gap-4 px-4 py-4">
+                    <div className="min-w-0">
+                      <p className="text-sm text-zinc-200 font-medium">Select old Python caches for me</p>
+                      <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                        Only select caches Python can rebuild from matching code in projects unchanged for at least 90 days. You choose whether to remove installed packages or Python environments.
+                      </p>
+                    </div>
+                    <Toggle on={!!settings?.showDevDependencies} onClick={toggleDevDeps} label="Select old Python caches for me" />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[10px] font-semibold text-zinc-400 uppercase tracking-widest mb-3">When you remove files</p>
+                <div className="rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                  <div className="flex items-start justify-between gap-4 px-4 py-4">
+                    <div className="min-w-0">
+                      <p className="text-sm text-zinc-200 font-medium">Delete items immediately</p>
+                      <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                        After confirmation, files are deleted permanently. You can’t recover them from the Trash.
+                      </p>
+                    </div>
+                    <Toggle on={!!settings?.deleteImmediately} onClick={toggleDeleteMode} label="Delete items immediately" />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[10px] font-semibold text-zinc-400 uppercase tracking-widest mb-3">Performance</p>
+                <div className="rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                  <div className="flex items-start justify-between gap-4 px-4 py-4">
+                    <div className="min-w-0">
+                      <p className="text-sm text-zinc-200 font-medium">Save scan speed details</p>
+                      <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                        Save scan times, item counts and how often Nerion uses past results to help find slowdowns. These details stay on your computer and leave out names and paths.
+                      </p>
+                    </div>
+                    <Toggle
+                      on={!!settings?.localPerformanceDiagnostics}
+                      onClick={toggleLocalPerformanceDiagnostics}
+                      label="Save scan details on this device"
+                      disabled={!settings}
+                    />
                   </div>
                 </div>
               </div>
@@ -1369,7 +1249,7 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-zinc-300">Notifications</p>
-                  <p className="text-[11px] text-zinc-600 mt-0.5 leading-snug">Alerts when background scans find space to reclaim</p>
+                  <p className="text-[11px] text-zinc-600 mt-0.5 leading-snug">Alerts when a scan finds space you could free up</p>
                 </div>
               </div>
               <div className="shrink-0">

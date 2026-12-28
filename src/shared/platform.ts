@@ -22,20 +22,29 @@ export interface PlatformInfo {
   quickScanOptions: QuickScanOption[]
 }
 
+const DEVELOPER_OPTIONS: QuickScanOption[] = [
+  { name: 'Gradle caches', desc: 'Files from Android builds and downloaded packages' },
+  { name: 'npm caches', desc: 'npm downloads and npx tools' },
+  { name: 'Android test images', desc: 'Robolectric test downloads' },
+  { name: 'Development projects', desc: 'Build files under your home Development folder' },
+]
+
 const MAC_QUICK_SCAN_OPTIONS: QuickScanOption[] = [
+  ...DEVELOPER_OPTIONS,
   { name: 'Caches', desc: 'App cache files' },
   { name: 'Logs', desc: 'App log files' },
-  { name: 'Developer', desc: 'Xcode DerivedData & dev tool caches' },
-  { name: 'Containers', desc: 'App sandbox containers' },
+  { name: 'Developer', desc: 'Xcode build files and developer caches' },
+  { name: 'Containers', desc: 'Files stored separately for each app' },
   { name: 'Downloads', desc: '~/Downloads folder' },
   { name: 'Desktop', desc: '~/Desktop folder' },
   { name: 'Trash', desc: '~/.Trash folder' },
-  { name: 'Application Support', desc: 'Persistent app data' },
-  { name: 'Saved Application State', desc: 'Saved window & app states' },
-  { name: 'Group Containers', desc: 'Shared app group containers' },
+  { name: 'Application Support', desc: 'Data and settings that apps keep' },
+  { name: 'Saved Application State', desc: 'Saved windows and app settings' },
+  { name: 'Group Containers', desc: 'Files shared by related apps' },
 ]
 
 const WINDOWS_QUICK_SCAN_OPTIONS: QuickScanOption[] = [
+  ...DEVELOPER_OPTIONS,
   { name: 'Temp', desc: 'Temporary files' },
   { name: 'Logs', desc: 'App and tool log folders' },
   { name: 'Downloads', desc: 'Downloads folder' },
@@ -57,7 +66,7 @@ const PLATFORM_INFO: Record<AppPlatform, PlatformInfo> = {
     trayDescription: 'Display the Nerion icon in the macOS menu bar for quick access and scan status.',
     supportsFullDiskAccess: true,
     fullDiskAccessLabel: 'Full Disk Access',
-    fullDiskAccessDescription: 'Required to scan and clean all folders',
+    fullDiskAccessDescription: 'Allows more private app data to be scanned. Protected locations stay locked.',
     notificationSettingsUrl: 'x-apple.systempreferences:com.apple.preference.notifications',
     fullDiskAccessSettingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
     quickScanDefaults: ['Caches', 'Logs', 'Developer', 'Containers', 'Downloads', 'Desktop', 'Trash'],

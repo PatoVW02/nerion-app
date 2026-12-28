@@ -55,10 +55,15 @@ describe('indexed scanner', () => {
     const first = await scan(root, 'scan-1')
     expect(first.summary.source).toBe('filesystem')
     expect(first.summary.complete).toBe(true)
+    expect(first.summary.latestChange).toBeGreaterThan(0)
     await waitForIndex(root)
 
     const second = await scan(root, 'scan-2')
     expect(second.summary.source).toBe('index')
+    expect(second.summary.latestChange).toBe(first.summary.latestChange)
+    expect(second.events.find(e => e.event === 'entry' && e.isDir)).toMatchObject({
+      latestChange: expect.any(Number),
+    })
     expect(second.events.filter((event) => event.event === 'entry')).toHaveLength(first.summary.entryCount)
     expect(second.events.every((event) => event.scanId === 'scan-2')).toBe(true)
 

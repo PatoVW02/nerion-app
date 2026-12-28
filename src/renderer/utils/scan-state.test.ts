@@ -53,7 +53,7 @@ describe('scan completion warnings', () => {
       rootsCompleted: 1,
       rootsRequested: 2,
       issueCount: 3,
-    }))).toBe('Scan completed with limited results: 1 of 2 scan locations completed and 3 inaccessible paths.')
+    }))).toBe('Checked 1 of 2 locations. Open the scan report for details.')
   })
 
   it('returns no warning for a complete scan and preserves fatal errors', () => {

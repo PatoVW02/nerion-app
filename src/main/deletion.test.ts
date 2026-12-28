@@ -1,4 +1,4 @@
-import { existsSync, linkSync, mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdtempSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppPlatform } from '../shared/platform'
@@ -26,6 +26,21 @@ describe('structured deletion', () => {
   })
 
   afterEach(() => rmSync(fixture, { recursive: true, force: true }))
+
+  it('enforces a cache recheck for Trash and immediate deletion before using quota', async () => {
+    const cache = join(fixture, 'cache')
+    mkdirSync(cache)
+    for (const deleteImmediately of [false, true]) {
+      const result = await deleteRequestedPaths([cache], {
+        deleteImmediately, premium: false, remainingQuota: 1,
+        beforeRemove: async () => { throw Error('Cache is in use') },
+      })
+      expect(result).toMatchObject({ failedCount: 1, successfulCount: 0, quotaUsed: 0 })
+      expect(result.error).toContain('Cache is in use')
+      expect(existsSync(cache)).toBe(true)
+    }
+    expect(shell.trashItem).not.toHaveBeenCalled()
+  })
 
   it('continues after an independent failure and charges only successful top-level items', async () => {
     const first = join(fixture, 'first.bin')
@@ -210,5 +225,35 @@ describe('structured deletion', () => {
 
     expect(result.items[0].status).toBe('protected')
     expect(existsSync(secret)).toBe(true)
+  })
+
+  it('rechecks identity when a target changes just before deletion', async () => {
+    const target = join(fixture, 'target')
+    writeFileSync(target, 'old')
+    const result = await deleteRequestedPaths([target], {
+      deleteImmediately: true, premium: false, remainingQuota: 1,
+      beforeRemove: async () => {
+        renameSync(target, join(fixture, 'original'))
+        writeFileSync(target, 'replacement')
+      },
+    })
+    expect(result.successfulCount).toBe(0)
+    expect(result.quotaUsed).toBe(0)
+    expect(existsSync(target)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('rejects a linked ancestor even if the last component is another link', async () => {
+    const folder = join(fixture, 'real')
+    mkdirSync(folder)
+    const file = join(fixture, 'file')
+    writeFileSync(file, 'original')
+    symlinkSync(file, join(folder, 'leaf'))
+    symlinkSync(folder, join(fixture, 'alias'))
+    const result = await deleteRequestedPaths([join(fixture, 'alias', 'leaf')], {
+      deleteImmediately: true, premium: true, remainingQuota: 0,
+    })
+    expect(result.items[0].status).toBe('protected')
+    expect(existsSync(join(folder, 'leaf'))).toBe(true)
+    expect(existsSync(file)).toBe(true)
   })
 })

@@ -64,12 +64,14 @@ function extensionParts(name: string): string[] {
 
 /** High-signal filename camouflage only; ordinary executables are intentionally suppressed. */
 export function classifyMasqueradingName(name: string): SuspiciousEvidence[] {
-  const parts = extensionParts(name)
-  const finalExtension = parts.at(-1) ?? ''
+  // Most entries are ordinary files. Only split the full name when its
+  // suffix warrants a closer look. Preserve trailing-dot camouflage checks.
+  const trimmed = name.endsWith('.') ? name.replace(/\.+$/, '') : name
+  const finalExtension = trimmed.slice(trimmed.lastIndexOf('.') + 1).toLowerCase()
   if (!EXECUTABLE_EXTENSIONS.has(finalExtension)) return []
 
   const result: SuspiciousEvidence[] = []
-  const previousExtension = parts.at(-2) ?? ''
+  const previousExtension = extensionParts(trimmed).at(-2) ?? ''
   if (DECOY_EXTENSIONS.has(previousExtension)) {
     result.push(evidence(
       'double-extension',
@@ -81,7 +83,7 @@ export function classifyMasqueradingName(name: string): SuspiciousEvidence[] {
     result.push(evidence(
       'bidi-control',
       'Hidden text-direction control',
-      'The filename contains an invisible character that can make its extension look different.',
+      'An invisible character can hide the real file type.',
     ))
   }
   return result
@@ -101,10 +103,10 @@ export function inspectMasqueradingEntry(entry: ScanEntryV1, platform: AppPlatfo
     sizeKB: entry.sizeKB,
     category: 'masquerading-file',
     risk: 'elevated',
-    summary: 'This executable filename may be trying to look like a document or hide its real extension.',
+    summary: 'This program’s name may make it look like a document or hide the file type.',
     evidence: findingEvidence,
     targetPath: null,
-    recommendedAction: 'Reveal the file and verify its origin before opening or deleting it.',
+    recommendedAction: 'Check where this file came from before you open or delete it.',
   }
 }
 
@@ -245,30 +247,30 @@ export async function classifyLaunchConfiguration(
   if (isAppleLaunchItem(item.path, config)) return null
 
   const findingEvidence: SuspiciousEvidence[] = [
-    evidence('startup-location', 'Background startup registration', 'This property list can start a process when you sign in or when macOS starts.'),
+    evidence('startup-location', 'Runs at startup', 'This file can start a program when you sign in or start your Mac.'),
   ]
   if (config.RunAtLoad === true || keepAliveEnabled(config.KeepAlive)) {
-    findingEvidence.push(evidence('autorun', 'Configured to run automatically'))
+    findingEvidence.push(evidence('autorun', 'Set to run automatically'))
   }
 
   const targetPath = extractLaunchTarget(config, homeDirectory)
   let risk: SuspiciousFinding['risk'] = 'review'
   if (!targetPath) {
-    findingEvidence.push(evidence('invalid-config', 'No executable target could be identified'))
+    findingEvidence.push(evidence('invalid-config', 'Nerion couldn’t tell which program would start'))
   } else if (!path.posix.isAbsolute(targetPath)) {
-    findingEvidence.push(evidence('invalid-config', 'Startup target is not an absolute path', targetPath))
+    findingEvidence.push(evidence('invalid-config', 'The startup file doesn’t give the full location of the program', targetPath))
   } else {
     if (isRiskyPersistenceTarget(targetPath, homeDirectory, 'macos')) {
       risk = 'elevated'
-      findingEvidence.push(evidence('risky-target', 'Starts from a user-writable temporary location', targetPath))
+      findingEvidence.push(evidence('risky-target', 'Starts from a temporary folder that users can change', targetPath))
     }
     const probe = await targetProbe(targetPath)
     if (!probe.exists) {
       risk = 'elevated'
-      findingEvidence.push(evidence('missing-target', 'Startup target is missing', targetPath))
+      findingEvidence.push(evidence('missing-target', 'The program this file starts is missing', targetPath))
     } else if (probe.unsignedExecutable) {
       risk = 'elevated'
-      findingEvidence.push(evidence('unsigned-target', 'Executable target has no valid code signature', targetPath))
+      findingEvidence.push(evidence('unsigned-target', 'The program’s digital signature is missing or invalid', targetPath))
     }
   }
 
@@ -282,11 +284,11 @@ export async function classifyLaunchConfiguration(
     category: 'background-item',
     risk,
     summary: risk === 'elevated'
-      ? 'This background registration has a detail that deserves closer review.'
-      : 'This non-Apple item is registered to run in the background.',
+      ? 'Check this startup item before making changes.'
+      : 'This item can run in the background and appears to come from outside Apple.',
     evidence: findingEvidence,
     targetPath,
-    recommendedAction: 'Confirm you recognize this item. Removing its startup file prevents future launches but does not stop a process that is already running.',
+    recommendedAction: 'Make sure you recognize it. Removing the startup file won’t stop the program if it’s already running.',
   }
 }
 
@@ -306,13 +308,13 @@ function unreadableLaunchFinding(
     sizeKB: Math.ceil(bytes / 1024),
     category: 'background-item',
     risk,
-    summary: 'This startup configuration could not be fully inspected and may be stale or malformed.',
+    summary: 'Nerion couldn’t fully check this startup file. It may be out of date or damaged.',
     evidence: [
-      evidence('startup-location', 'Background startup registration'),
+      evidence('startup-location', 'Runs at startup'),
       evidence('invalid-config', detail),
     ],
     targetPath: null,
-    recommendedAction: 'Reveal the file and confirm which installed app created it before making changes.',
+    recommendedAction: 'Check which app created this file before you change it.',
   }
 }
 
@@ -328,7 +330,7 @@ async function inspectMacPersistenceRoot(rootPath: string, homeDirectory: string
         const stats = await fsp.lstat(itemPath)
         const bytes = allocatedBytes(stats)
         if (stats.isSymbolicLink()) {
-          let linkDetail = 'Symbolic startup configuration was not followed across a filesystem boundary'
+          let linkDetail = 'Nerion skipped a link to a startup file'
           try {
             linkDetail += `: ${await fsp.readlink(itemPath)}`
           } catch {
@@ -342,7 +344,7 @@ async function inspectMacPersistenceRoot(rootPath: string, homeDirectory: string
             itemPath,
             entry.name,
             bytes,
-            'Configuration exceeds the safe local inspection size limit',
+            'The startup file is too large to check',
           ))
           continue
         }
@@ -357,7 +359,7 @@ async function inspectMacPersistenceRoot(rootPath: string, homeDirectory: string
           if (finding) findings.push(finding)
         } catch {
           if (!entry.name.toLocaleLowerCase('en-US').startsWith('com.apple.')) {
-            findings.push(unreadableLaunchFinding(itemPath, entry.name, item.allocatedBytes, 'Configuration could not be parsed'))
+            findings.push(unreadableLaunchFinding(itemPath, entry.name, item.allocatedBytes, 'Nerion couldn’t read the startup settings'))
           }
         }
       } catch {
@@ -391,8 +393,8 @@ async function inspectWindowsStartupRoot(rootPath: string): Promise<SuspiciousIn
           category: 'background-item',
           risk: nameEvidence.length > 0 ? 'elevated' : 'review',
           summary: nameEvidence.length > 0
-            ? 'This startup item has a filename that deserves closer review.'
-            : 'This file is registered to run when the user signs in.',
+            ? 'Check this startup item’s file name.'
+            : 'This file is set to run when you sign in.',
           evidence: [
             evidence('startup-location', 'Windows Startup folder item'),
             ...nameEvidence,
