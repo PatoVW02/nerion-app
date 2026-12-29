@@ -9,6 +9,7 @@ import {
   commitVerifiedScanIndex,
   configureScanIndex,
   getVerifiedScanIndex,
+  hasResidentScanIndex,
   invalidateScanIndexesForPaths,
   scanIndexTesting,
 } from './scan-index'
@@ -46,10 +47,13 @@ describe('verified scan index', () => {
     const root = path.join(testDirectory, 'root')
     const cachedEntry = entry(root, 'folder/file.bin')
 
+    expect(hasResidentScanIndex(root)).toBe(false)
     await commitVerifiedScanIndex(root, [cachedEntry], null, 1234)
+    expect(hasResidentScanIndex(root)).toBe(true)
     expect(await getVerifiedScanIndex(root)).toEqual({entries: [cachedEntry], latestChange: 1234})
 
     invalidateScanIndexesForPaths([path.join(root, 'folder')])
+    expect(hasResidentScanIndex(root)).toBe(false)
     expect(await getVerifiedScanIndex(root)).toBeNull()
   })
 

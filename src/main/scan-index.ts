@@ -81,6 +81,9 @@ export interface ScanMutationGuard {
 let indexDirectory: string | null = null
 let configuredPlatform: AppPlatform = process.platform === 'win32' ? 'windows' : 'macos'
 let watchersEnabled = true
+// A manual invalidation or shutdown during a disk read must also discard
+// snapshots which have not yet been published to the in-memory index.
+let invalidationEpoch = 0
 const indexes = new Map<string, RootIndex>()
 const pendingLoads = new Map<string, Promise<RootIndex | null>>()
 const pendingPersistence = new Set<RootIndex>()
@@ -241,11 +244,22 @@ async function installWatcher(index: RootIndex, trustCurrentBaseline: boolean): 
   installSessionWatcher(index, trustCurrentBaseline)
 }
 
+function newRootIndex(root: string, entries: ScanEntryV1[], journalId: string | null, latestChange: number): RootIndex {
+  return {
+    root, entries, journalId, latestChange, trusted: false, dirty: false,
+    lastUsedAt: Date.now(), stopWatcher: null, validation: null,
+    resolveValidation: null, validationTimer: null,
+  }
+}
+
 async function loadIndex(root: string): Promise<RootIndex | null> {
   const normalized = normalizedRoot(root)
   const filePath = indexFilePath(normalized)
-  if (!filePath) return null
+  if (!filePath || configuredPlatform !== 'macos' || !watchersEnabled) return null
 
+  const key = rootKey(normalized)
+  const epoch = invalidationEpoch
+  let loading: RootIndex | null = null
   try {
     const info = await stat(filePath)
     if (!info.isFile() || info.size <= 0 || info.size > MAX_INDEX_BYTES) return null
@@ -253,27 +267,27 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
     const stream = createReadStream(filePath, { encoding: 'utf8' })
     const lines = createInterface({ input: stream, crlfDelay: Infinity })
     lines.once('close', () => stream.destroy())
-    let header: StoredHeader | null = null
     let footerSeen = false
     const entries: ScanEntryV1[] = []
 
     for await (const line of lines) {
+      if (loading?.dirty || epoch !== invalidationEpoch) return null
       if (!line) continue
-      let parsed: unknown
-      try { parsed = JSON.parse(line) } catch { return null }
-
-      if (!header) {
-        if (!isStoredHeader(parsed, normalized)) return null
-        // Session-only watchers cannot prove that an on-disk snapshot is current.
-        if (!parsed.journalId || configuredPlatform !== 'macos' || !watchersEnabled) return null
-        header = parsed
+      const parsed: unknown = JSON.parse(line)
+      if (!loading) {
+        if (!isStoredHeader(parsed, normalized) || !parsed.journalId) return null
+        // Ask macOS about changes as soon as the header is available. A
+        // stale cache can stop loading thousands of unused entries early.
+        loading = newRootIndex(normalized, entries, parsed.journalId, parsed.latestChange)
+        if (!await installFSEventsWatcher(loading)) return null
         continue
       }
+      if (footerSeen) return null
       if (isStoredFooter(parsed, entries.length)) {
         footerSeen = true
         continue
       }
-      if (footerSeen || !isStoredEntry(parsed, normalized) || entries.length >= MAX_INDEX_ENTRIES) return null
+      if (!isStoredEntry(parsed, normalized) || entries.length >= MAX_INDEX_ENTRIES) return null
       entries.push({
         protocolVersion: 1,
         event: 'entry',
@@ -292,26 +306,15 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
       })
     }
 
-    if (!header || !footerSeen) return null
-    const index: RootIndex = {
-      root: normalized,
-      entries,
-      journalId: header.journalId,
-      latestChange: header.latestChange,
-      trusted: false,
-      dirty: false,
-      lastUsedAt: Date.now(),
-      stopWatcher: null,
-      validation: null,
-      resolveValidation: null,
-      validationTimer: null,
-    }
-    indexes.set(rootKey(normalized), index)
-    await installWatcher(index, false)
-    evictIndexes(rootKey(normalized))
-    return index
+    if (!loading || !footerSeen || loading.dirty || epoch !== invalidationEpoch || indexes.has(key)) return null
+    // getVerifiedScanIndex still waits for the complete journal response.
+    indexes.set(key, loading)
+    evictIndexes(key)
+    return loading
   } catch {
     return null
+  } finally {
+    if (loading && indexes.get(key) !== loading) stopIndexWatcher(loading)
   }
 }
 
@@ -424,6 +427,12 @@ export function beginScanMutationGuard(root: string): ScanMutationGuard {
   }
 }
 
+// Scheduling hint only. Every reader still goes through getVerifiedScanIndex.
+export function hasResidentScanIndex(root: string): boolean {
+  const index = indexes.get(rootKey(root))
+  return !!index?.trusted && !index.dirty
+}
+
 export async function getVerifiedScanIndex(root: string): Promise<{ entries: readonly ScanEntryV1[]; latestChange: number } | null> {
   const normalized = normalizedRoot(root)
   const key = rootKey(normalized)
@@ -461,19 +470,7 @@ export async function commitVerifiedScanIndex(root: string, entries: ScanEntryV1
     return
   }
 
-  const index: RootIndex = {
-    root: normalized,
-    entries: entries.slice(),
-    latestChange,
-    journalId,
-    trusted: false,
-    dirty: false,
-    lastUsedAt: Date.now(),
-    stopWatcher: null,
-    validation: null,
-    resolveValidation: null,
-    validationTimer: null,
-  }
+  const index = newRootIndex(normalized, entries.slice(), journalId, latestChange)
   indexes.set(key, index)
   await installWatcher(index, true)
   evictIndexes(key)
@@ -499,6 +496,7 @@ export function scheduleScanIndexPersistence(delayMs = 60_000): void {
 }
 
 export function invalidateScanIndexesForPaths(paths: readonly string[]): void {
+  invalidationEpoch++
   for (const index of indexes.values()) {
     if (paths.some((changedPath) => (
       isSameOrDescendantPath(changedPath, index.root, configuredPlatform)
@@ -508,6 +506,7 @@ export function invalidateScanIndexesForPaths(paths: readonly string[]): void {
 }
 
 export async function clearScanIndexes(): Promise<void> {
+  invalidationEpoch++
   if (persistenceTimer) clearTimeout(persistenceTimer)
   persistenceTimer = null
   pendingPersistence.clear()
@@ -518,6 +517,7 @@ export async function clearScanIndexes(): Promise<void> {
 }
 
 export function disposeScanIndexes(): void {
+  invalidationEpoch++
   if (persistenceTimer) clearTimeout(persistenceTimer)
   persistenceTimer = null
   pendingPersistence.clear()

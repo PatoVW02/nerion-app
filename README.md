@@ -139,6 +139,11 @@ cache, log, Downloads and Trash folders. A narrower Deep Scan can miss Quick
 Scan folders. A larger scan can find additional projects. An unrelated folder
 named Downloads and personal folders such as Desktop are not cache roots.
 
+On a Mac, Quick Scan can check two selected folders at once. Results still
+appear in folder order, so files linked across folders count once. If one
+folder gets too far ahead, it waits for the other to catch up. Saved results
+still need confirmation from macOS that the folder has not changed.
+
 On a Mac, scans you start read details for ordinary files in small groups.
 Nerion still checks folders, links and files with missing details individually.
 It keeps the system's disk limits in place and lets background scans run at

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { promises as fsp } from 'node:fs'
+import { promises as fsp, type BigIntStats } from 'node:fs'
 import * as path from 'node:path'
 import { promisify } from 'node:util'
 import type {
@@ -201,9 +201,37 @@ function isMachOHeader(header: Buffer): boolean {
   return new Set(['feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', 'bebafeca']).has(magic)
 }
 
-async function probeMacTarget(targetPath: string): Promise<TargetProbe> {
+async function verifyMacSignature(targetPath: string): Promise<void> {
+  await execFileAsync('/usr/bin/codesign', ['--verify', '--strict', targetPath], { timeout: 2000 })
+}
+
+// One check per unchanged executable within this inspection only. Each
+// startup item still gets its own configuration, target and risk checks.
+function createMacTargetProbe(verify = verifyMacSignature) {
+  const checks = new Map<string, Promise<void>>()
+  const version = (s: BigIntStats) => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':')
+  return (targetPath: string) => probeMacTarget(targetPath, async (stats) => {
+    const before = version(stats)
+    const key = before + ':' + targetPath
+    const check = checks.get(key) ?? verify(targetPath)
+    checks.set(key, check)
+    try {
+      await check
+      const after = await fsp.lstat(targetPath, { bigint: true })
+      if (version(after) !== before) throw new Error('The program changed during verification.')
+    } catch (error) {
+      if (checks.get(key) === check) checks.delete(key)
+      throw error
+    }
+  })
+}
+
+async function probeMacTarget(
+  targetPath: string,
+  verify: (stats: BigIntStats) => Promise<void>,
+): Promise<TargetProbe> {
   try {
-    const stats = await fsp.lstat(targetPath)
+    const stats = await fsp.lstat(targetPath, { bigint: true })
     if (!stats.isFile()) return { exists: true, unsignedExecutable: false }
     const handle = await fsp.open(targetPath, 'r')
     let header: Buffer
@@ -215,7 +243,7 @@ async function probeMacTarget(targetPath: string): Promise<TargetProbe> {
     }
     if (!isMachOHeader(header)) return { exists: true, unsignedExecutable: false }
     try {
-      await execFileAsync('/usr/bin/codesign', ['--verify', '--strict', targetPath], { timeout: 2000 })
+      await verify(stats)
       return { exists: true, unsignedExecutable: false }
     } catch {
       return { exists: true, unsignedExecutable: true }
@@ -242,7 +270,7 @@ export async function classifyLaunchConfiguration(
   item: Pick<ScanEntryV1, 'path' | 'name' | 'allocatedBytes' | 'sizeKB'>,
   config: LaunchConfiguration,
   homeDirectory: string,
-  targetProbe: (targetPath: string) => Promise<TargetProbe> = probeMacTarget,
+  targetProbe: (targetPath: string) => Promise<TargetProbe> = createMacTargetProbe(),
 ): Promise<SuspiciousFinding | null> {
   if (isAppleLaunchItem(item.path, config)) return null
 
@@ -318,7 +346,9 @@ function unreadableLaunchFinding(
   }
 }
 
-async function inspectMacPersistenceRoot(rootPath: string, homeDirectory: string): Promise<SuspiciousInspectionResult> {
+async function inspectMacPersistenceRoot(
+  rootPath: string, homeDirectory: string, targetProbe = createMacTargetProbe(),
+): Promise<SuspiciousInspectionResult> {
   const findings: SuspiciousFinding[] = []
   const inaccessiblePaths: string[] = []
   try {
@@ -355,7 +385,7 @@ async function inspectMacPersistenceRoot(rootPath: string, homeDirectory: string
           sizeKB: Math.ceil(bytes / 1024),
         }
         try {
-          const finding = await classifyLaunchConfiguration(item, await readLaunchConfiguration(itemPath), homeDirectory)
+          const finding = await classifyLaunchConfiguration(item, await readLaunchConfiguration(itemPath), homeDirectory, targetProbe)
           if (finding) findings.push(finding)
         } catch {
           if (!entry.name.toLocaleLowerCase('en-US').startsWith('com.apple.')) {
@@ -413,6 +443,7 @@ async function inspectWindowsStartupRoot(rootPath: string): Promise<SuspiciousIn
 }
 
 export const suspiciousTesting = {
+  createMacTargetProbe,
   inspectMacPersistenceRoot,
 }
 
@@ -421,8 +452,9 @@ export async function inspectSuspiciousPersistence(
   homeDirectory: string,
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<SuspiciousInspectionResult> {
+  const targetProbe = platform === 'macos' ? createMacTargetProbe() : undefined
   const results = await Promise.all(getSuspiciousPersistenceRoots(platform, homeDirectory, environment).map((rootPath) => (
-    platform === 'macos' ? inspectMacPersistenceRoot(rootPath, homeDirectory) : inspectWindowsStartupRoot(rootPath)
+    platform === 'macos' ? inspectMacPersistenceRoot(rootPath, homeDirectory, targetProbe) : inspectWindowsStartupRoot(rootPath)
   )))
   const findings = new Map<string, SuspiciousFinding>()
   for (const result of results) {

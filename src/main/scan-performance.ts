@@ -11,6 +11,7 @@ const RETAINED_METRICS = 256
 export interface LocalScanMetric {
   version: typeof METRICS_VERSION
   recordedAt: string
+  scope: 'folder' | 'scan'
   platform: NodeJS.Platform
   profile: 'interactive' | 'background'
   source: 'filesystem' | 'index'
@@ -28,6 +29,7 @@ export function buildLocalScanMetric(
   return {
     version: METRICS_VERSION,
     recordedAt: new Date().toISOString(),
+    scope: summary.rootId === null ? 'scan' : 'folder',
     platform: process.platform,
     profile,
     source: summary.source ?? 'filesystem',

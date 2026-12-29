@@ -125,6 +125,49 @@ describe('background persistence review', () => {
     expect(finding?.evidence.map((item) => item.code)).toContain('missing-target')
   })
 
+  it('shares a signature check only for the same unchanged program within one inspection', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nerion-probe-'))
+    try {
+      const file = path.join(dir, 'program')
+      const header = Buffer.from('cffaedfe', 'hex')
+      await fsp.writeFile(file, header)
+      const verify = vi.fn(async (_path: string) => {})
+      const probe = suspiciousTesting.createMacTargetProbe(verify)
+      const valid = { exists: true, unsignedExecutable: false }
+      expect(await Promise.all([probe(file), probe(file)])).toEqual([valid, valid])
+      expect(await probe(file)).toEqual(valid)
+      expect(verify).toHaveBeenCalledTimes(1)
+      await fsp.appendFile(file, 'updated')
+      expect(await probe(file)).toEqual(valid)
+      expect(verify).toHaveBeenCalledTimes(2)
+      const nextScan = suspiciousTesting.createMacTargetProbe(verify)
+      verify.mockRejectedValueOnce(new Error('Signature check failed'))
+      expect(await nextScan(file)).toEqual({ exists: true, unsignedExecutable: true })
+      expect(await nextScan(file)).toEqual(valid)
+      expect(verify).toHaveBeenCalledTimes(4)
+      await fsp.rm(file)
+      expect(await probe(file)).toEqual({ exists: false, unsignedExecutable: false })
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses to trust a file that changes during signature verification', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nerion-changed-probe-'))
+    try {
+      const file = path.join(dir, 'program')
+      await fsp.writeFile(file, Buffer.from('cffaedfe', 'hex'))
+      const verify = vi.fn(async (_path: string) => {})
+      verify.mockImplementationOnce(async program => { await fsp.appendFile(program, 'change') })
+      const probe = suspiciousTesting.createMacTargetProbe(verify)
+      expect(await probe(file)).toEqual({ exists: true, unsignedExecutable: true })
+      expect(await probe(file)).toEqual({ exists: true, unsignedExecutable: false })
+      expect(verify).toHaveBeenCalledTimes(2)
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('reports a symbolic launch registration without following it', async () => {
     if (process.platform === 'win32') return
     const temporaryHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'nerion-security-'))

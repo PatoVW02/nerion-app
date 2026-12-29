@@ -11,6 +11,8 @@ export interface ScanOptions {
   scanId: string
   rootId: string
   profile?: 'interactive' | 'background'
+  /** Only later Quick Scan roots need to wait for ordered delivery. */
+  waitForRoom?: () => Promise<void> | undefined
 }
 
 export interface ScanCompletion {
@@ -156,6 +158,11 @@ function spawnNativeScanner(
     const lines = buffer.split('\n')
     buffer = lines.pop() ?? ''
     for (const line of lines) consume(line.replace(/\r$/, ''))
+    const ready = options.waitForRoom?.()
+    if (ready) {
+      process.stdout.pause()
+      void ready.then(() => process.stdout.resume())
+    }
   })
   process.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
 
@@ -191,6 +198,7 @@ function spawnNativeScanner(
   return () => {
     cancelled = true
     process.kill()
+    process.stdout.resume()
   }
 }
 
@@ -321,7 +329,12 @@ function spawnNodeFallback(
     for (const nativeName of entries) {
       if (cancelled) break
       processedEntries += 1
-      if (processedEntries % yieldEvery === 0) await delay(yieldMs)
+      if (processedEntries % yieldEvery === 0) {
+        await delay(yieldMs)
+        const ready = options.waitForRoom?.()
+        if (ready) await ready
+        if (cancelled) break
+      }
       const name = decodeExactUtf8Name(nativeName)
       if (name === null) {
         emitIssue(

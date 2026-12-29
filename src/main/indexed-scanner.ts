@@ -123,7 +123,9 @@ export function scanDirectoryIndexedStreaming(
         onEvent({ ...cachedEntries[index], scanId: options.scanId, rootId: options.rootId })
         emitted += 1
       }
-      await new Promise<void>((resolve) => setImmediate(resolve))
+      const ready = options.waitForRoom?.()
+      if (ready) await ready
+      else await new Promise<void>((resolve) => setImmediate(resolve))
     }
 
     if (cancelled) {

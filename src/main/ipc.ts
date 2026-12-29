@@ -9,7 +9,7 @@ import { stat, statfs, readdir, realpath } from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { nativeScannerLaunch } from './scanner'
-import { scanDirectoryIndexedStreaming } from './indexed-scanner'
+import { scanRootsInOrder } from './scan-roots'
 import { loadSettings, saveSettings, patchSettings, NerionSettings } from './settings'
 import { rebuildTrayMenu, scheduleBackgroundScan, stopBackgroundScan, runBackgroundScanNow, updateLastScanPath, setTrayVisibility, setQuitting, testNotification } from './background'
 import { getLicenseInfo, getCloudLicenseAuthorization, activateLicense, startLicenseValidationService, deactivateLicense } from './license'
@@ -37,7 +37,7 @@ import { isValidIpcPath, normalizeNonNegativeKilobytes, normalizeRendererSetting
 import { beginForegroundScan, endForegroundScan } from './scan-coordination'
 import { compactScanBatch, createBufferedEventSender } from './scan-event-buffer'
 import { invalidateScanIndexesForPaths, scheduleScanIndexPersistence } from './scan-index'
-import { clearLocalScanMetrics } from './scan-performance'
+import { clearLocalScanMetrics, recordLocalScanMetric } from './scan-performance'
 
 const execFileAsync = promisify(execFile)
 
@@ -700,7 +700,7 @@ export function registerIpcHandlers(): void {
           inaccessiblePaths: [] as string[],
         }))
       : Promise.resolve({ findings: [] as SuspiciousFinding[], complete: true, inaccessiblePaths: [] as string[] })
-    let activeCancel: (() => void) | null = null
+    const scanStarted = performance.now()
 
     const sendSuspiciousFinding = (finding: SuspiciousFinding, rootId: string) => {
       if (!securityEnabled) return
@@ -741,7 +741,7 @@ export function registerIpcHandlers(): void {
       const lockedPaths = [...locks]
       completedProtection = scanProtection(platform, home, scanIssues, lockedPaths,
         issueCount > scanIssues.length || scanIssues.some(issue => issue.code === 'invalid-event'))
-      send({
+      const summary: ScanSummaryV1 = {
         protocolVersion: SCAN_PROTOCOL_VERSION,
         event: 'summary',
         scanId: requestedScanId,
@@ -759,10 +759,13 @@ export function registerIpcHandlers(): void {
           : 'disabled',
         suspiciousCount: suspiciousFindings.size,
         source: summaries.length > 0 && summaries.every((item) => item.source === 'index') ? 'index' : 'filesystem',
-        durationMs: summaries.reduce((total, item) => total + (item.durationMs ?? 0), 0),
+        durationMs: performance.now() - scanStarted,
         rootChanges: Object.fromEntries(paths.map((path, i) => [path, summaries[i]?.latestChange ?? 0])),
         journalId: null,
-      } satisfies ScanSummaryV1)
+      }
+      send(summary)
+      // Per-folder durations overlap, so their sum is no longer elapsed time.
+      if (paths.length > 1) recordLocalScanMetric('interactive', summary)
       dispatcher.dispose(true)
       scheduleScanIndexPersistence(1_500)
       cancelCurrentScan = null
@@ -770,69 +773,49 @@ export function registerIpcHandlers(): void {
       currentScanId = null
     }
 
-    const scanNextRoot = (index: number) => {
-      if (currentScanId !== requestedScanId) return
-      if (index >= paths.length) {
-        void finishScan()
-        return
-      }
-
-      const dirPath = paths[index]
-      const rootId = `root-${index}`
-      const account = paths.length > 1 ? crossRootAccounting(dirPath, platform, seenHardlinks) : null
-      activeCancel = scanDirectoryIndexedStreaming(
-        dirPath,
-        { scanId: requestedScanId, rootId, profile: 'interactive' },
-        (scanEvent) => {
-          if (scanEvent.event === 'entry') {
-            survey.observe(scanEvent)
-            if (scanEvent.locked && !isCriticalPath(scanEvent.path, platform, home)) locks.add(scanEvent.path)
-          }
-          if (scanEvent.event === 'entry' && securityEnabled) {
+    const accounts = paths.length > 1
+      ? paths.map(dir => crossRootAccounting(dir, platform, seenHardlinks)) : null
+    const cancelRoots = scanRootsInOrder(
+      paths, requestedScanId, platform === 'macos' && paths.length > 1 ? 2 : 1,
+      (index, scanEvent) => {
+        if (currentScanId !== requestedScanId) return
+        if (scanEvent.event === 'entry') {
+          survey.observe(scanEvent)
+          if (scanEvent.locked && !isCriticalPath(scanEvent.path, platform, home)) locks.add(scanEvent.path)
+          if (securityEnabled) {
             const finding = inspectMasqueradingEntry(scanEvent, platform)
-            if (finding) sendSuspiciousFinding(finding, rootId)
+            if (finding) sendSuspiciousFinding(finding, scanEvent.rootId)
           }
-          if (scanEvent.event !== 'summary') {
-            send(account && scanEvent.event === 'entry' ? account(scanEvent) : scanEvent)
-          }
-        },
-        ({ summary }) => {
-          if (currentScanId !== requestedScanId) return
-          activeCancel = null
-          // Root-level scanner failures have no native issue event. Surface
-          // them alongside ordinary inaccessible paths so one failed root is
-          // not hidden merely because another root completed successfully.
-          const finalSummary = summary.fatalError
-            ? { ...summary, issueCount: summary.issueCount + 1 }
-            : summary
-          if (summary.fatalError) {
-            send({
-              protocolVersion: SCAN_PROTOCOL_VERSION,
-              event: 'issue',
-              scanId: requestedScanId,
-              rootId,
-              issue: {
-                path: dirPath,
-                code: 'scanner-error',
-                message: summary.fatalError,
-              },
-            } satisfies ScanIssueV1)
-          }
-          summaries.push(finalSummary)
-          scanNextRoot(index + 1)
-        },
-      )
-    }
+        }
+        if (scanEvent.event !== 'summary') {
+          const account = accounts?.[index]
+          send(account && scanEvent.event === 'entry' ? account(scanEvent) : scanEvent)
+        }
+      },
+      (index, summary) => {
+        if (currentScanId !== requestedScanId) return
+        // A failed root has no native issue. Keep it visible in the report.
+        if (summary.fatalError) {
+          send({
+            protocolVersion: SCAN_PROTOCOL_VERSION,
+            event: 'issue',
+            scanId: requestedScanId,
+            rootId: 'root-' + index,
+            issue: { path: paths[index], code: 'scanner-error', message: summary.fatalError },
+          } satisfies ScanIssueV1)
+        }
+        summaries.push(summary.fatalError ? { ...summary, issueCount: summary.issueCount + 1 } : summary)
+      },
+      () => { void finishScan() },
+    )
 
     cancelCurrentScan = () => {
       currentScanId = null
       dispatcher.dispose()
-      activeCancel?.()
-      activeCancel = null
+      cancelRoots()
       endForegroundScan(requestedScanId)
       cancelCurrentScan = null
     }
-    scanNextRoot(0)
   })
 
   ipcMain.on('scan-cancel', () => {
