@@ -24,6 +24,9 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
 };
 
+#[cfg(target_os = "macos")]
+mod bulk;
+
 const PROTOCOL_VERSION: u8 = 1;
 
 #[cfg(target_os = "macos")]
@@ -58,6 +61,10 @@ impl ScanProfile {
 
     fn yield_policy(self) -> (u64, Duration) {
         match self {
+            // The Mac app runs this single worker at utility QoS with disk
+            // throttling. Flush promptly and let the pipe apply backpressure.
+            // Even a 1 ms timer can be coalesced thousands of times per scan.
+            Self::Interactive if cfg!(target_os = "macos") => (512, Duration::ZERO),
             Self::Interactive => (512, Duration::from_millis(1)),
             Self::Background => (64, Duration::from_millis(2)),
         }
@@ -247,7 +254,9 @@ impl<W: Write> ScanContext<W> {
         let (yield_every, duration) = self.profile.yield_policy();
         if self.entry_count.is_multiple_of(yield_every) {
             let _ = self.writer.flush();
-            thread::sleep(duration);
+            if !duration.is_zero() {
+                thread::sleep(duration);
+            }
         }
     }
 
@@ -344,6 +353,29 @@ fn combine_changes(previous: u64, next: u64) -> u64 {
     }
 }
 
+// Only single-link regular files can use the directory listing alone.
+// Every other entry still takes the ordinary no-follow metadata path.
+#[derive(Debug, PartialEq)]
+struct SingleFile {
+    allocated: u64,
+    modified: u64,
+    locked: bool,
+}
+
+type Child = (PathBuf, Option<SingleFile>);
+type Children<'a> = Box<dyn Iterator<Item = io::Result<Child>> + 'a>;
+
+fn children(path: &Path, _profile: ScanProfile) -> io::Result<Children<'_>> {
+    #[cfg(target_os = "macos")]
+    if _profile == ScanProfile::Interactive {
+        if let Some(entries) = bulk::Entries::open(path)? {
+            return Ok(Box::new(entries));
+        }
+    }
+    let entries = fs::read_dir(path)?;
+    Ok(Box::new(entries.map(|entry| entry.map(|e| (e.path(), None)))))
+}
+
 fn walk_dir<W: Write>(
     path: &Path,
     valid_path: &str,
@@ -355,7 +387,7 @@ fn walk_dir<W: Write>(
     let mut latest = modified_seconds(own_metadata);
     let initial_issues = context.issue_count;
 
-    let entries = match fs::read_dir(path) {
+    let entries = match children(path, context.profile) {
         Ok(entries) => entries,
         Err(error) => {
             context.write_issue(valid_path, issue_code(&error), &error.to_string());
@@ -364,7 +396,7 @@ fn walk_dir<W: Write>(
     };
 
     for entry_result in entries {
-        let entry = match entry_result {
+        let (child_path, single_file) = match entry_result {
             Ok(entry) => entry,
             Err(error) => {
                 context.write_issue(valid_path, issue_code(&error), &error.to_string());
@@ -372,7 +404,6 @@ fn walk_dir<W: Write>(
             }
         };
 
-        let child_path: PathBuf = entry.path();
         // Report against the nearest representable parent. Never emit a
         // replacement-character path that could identify a different file when
         // sent back for deletion.
@@ -389,6 +420,19 @@ fn walk_dir<W: Write>(
             && child_path_string.starts_with("/System/Volumes/Data/")
             && context.mirrors.contains(&child_path)
         {
+            continue;
+        }
+        if let Some(file) = single_file {
+            latest = combine_changes(latest, file.modified);
+            total = total.saturating_add(file.allocated);
+            context.write_entry(
+                child_path_string,
+                file.allocated,
+                false,
+                (None, None),
+                false,
+                (0, file.locked),
+            );
             continue;
         }
         let metadata = match fs::symlink_metadata(&child_path) {
@@ -463,8 +507,13 @@ fn walk_dir<W: Write>(
 #[cfg(target_os = "macos")]
 fn removal_locked(meta: &Metadata) -> bool {
     use std::os::macos::fs::MetadataExt as MacMetadataExt;
+    flags_locked(meta.st_flags())
+}
+
+#[cfg(target_os = "macos")]
+fn flags_locked(flags: u32) -> bool {
     const DENY_FLAGS: u32 = 0x0000_0006 | 0x001e_0000 | 0x0080_0000;
-    meta.st_flags() & DENY_FLAGS != 0
+    flags & DENY_FLAGS != 0
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -736,6 +785,16 @@ mod tests {
         assert_eq!(combine_changes(500, 100), 500);
         assert_eq!(combine_changes(0, 210), 0);
         assert_eq!(combine_changes(210, 0), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn interactive_scans_flush_without_sleeping_and_scheduled_scans_stay_throttled() {
+        assert_eq!(ScanProfile::Interactive.yield_policy(), (512, Duration::ZERO));
+        assert_eq!(
+            ScanProfile::Background.yield_policy(),
+            (64, Duration::from_millis(2))
+        );
     }
 
     #[test]

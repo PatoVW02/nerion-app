@@ -139,6 +139,11 @@ cache, log, Downloads and Trash folders. A narrower Deep Scan can miss Quick
 Scan folders. A larger scan can find additional projects. An unrelated folder
 named Downloads and personal folders such as Desktop are not cache roots.
 
+On a Mac, scans you start read details for ordinary files in small groups.
+Nerion still checks folders, links and files with missing details individually.
+It keeps the system's disk limits in place and lets background scans run at
+their usual slower pace.
+
 On macOS a whole-volume scan skips a mirrored Data directory only after verifying
 the canonical directory is accessible and has the same device and inode. Selecting
 the Data directory directly still scans it. Volume roots, incomplete scans and

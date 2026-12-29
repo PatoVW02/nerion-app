@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, linkSync, utimesSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, linkSync, utimesSync, truncateSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -37,6 +37,29 @@ try {
   if (process.platform === 'darwin') {
     const checked = execFileSync(binary, ['--check-cleanup', fixture, join(fixture, 'missing'), '/'], { encoding: 'utf8' })
     assert.equal(checked.trim(), 'clear\nunchecked\nprotected')
+    // Span several macOS directory pages. The background profile still
+    // uses the ordinary per-entry lookup and gives us an independent check.
+    const wide = join(fixture, 'wide')
+    mkdirSync(wide)
+    for (let i = 0; i < 600; i++) writeFileSync(join(wide, 'file-' + i), i % 2 ? 'test' : '')
+    const sparse = join(wide, 'sparse')
+    writeFileSync(sparse, '')
+    truncateSync(sparse, 32 * 1024 * 1024)
+    symlinkSync(wide, join(wide, 'loop'))
+    writeFileSync(join(wide, 'a\\b'), 'test')
+    const readWide = profile => execFileSync(binary, [wide, 'wide', 'root', profile], { encoding: 'utf8' })
+      .trim().split('\n').map(line => JSON.parse(line))
+    const fast = readWide('interactive')
+    const ordinary = readWide('background')
+    for (const result of [fast, ordinary]) {
+      const end = result.pop()
+      assert.equal(end.complete, true)
+      assert.equal(end.entryCount, 602)
+      assert.equal(new Set(result.map(row => row.path)).size, 602)
+    }
+    const byPath = rows => rows.sort((a, b) => a.path.localeCompare(b.path))
+    assert.deepEqual(byPath(fast), byPath(ordinary), 'paged lookup must preserve file sizes, paths and flags')
+
     // Exercise a real user-immutable flag only on this disposable fixture.
     execFileSync('/usr/bin/chflags', ['uchg', source])
     try {
