@@ -566,7 +566,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
 
   return (
     <div className="app-shell flex flex-col h-screen text-zinc-100 select-none overflow-hidden">
-      <Toolbar onSettingsOpen={() => {
+      <Toolbar scanName={scanning ? scanName : null} scannedCount={scannedCount} onSettingsOpen={() => {
         setSettingsRequestedTab(null)
         setSettingsOpen(true)
       }} />
@@ -603,7 +603,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
               ]}
               premium={isPremium} windows={platform === 'windows'} permanent={deleteImmediately}
               changed={confirmedDeletedPaths.size > 0} cleaning={smartCleanOpen} draft={!!cleanDraft}
-              onRetry={rescan} onMap={() => { goTo(0); setView('map') }} onClean={handleSmartClean}
+              onRetry={rescan} onMap={() => { if (!scanning) goTo(0); setView('map') }} onClean={handleSmartClean}
               onReview={() => handleSmartCleanReview(temporaryReview(quickReview, platform === 'windows'))}
               onExplore={entry => {
                 goTo(0)
@@ -617,7 +617,6 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
               homeDir={homeDir}
               virtualRoot={!!activeRoots && stack.length === 1}
               scanning={scanning}
-              scannedCount={scannedCount}
               scanningPath={activeRoots && stack.length === 1 ? scope : currentPath ?? undefined}
               error={error}
               selectedPaths={selectedPathsSet}

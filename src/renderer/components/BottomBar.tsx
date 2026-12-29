@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { LayoutDashboard, PanelsTopLeft, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { Clock3, LayoutDashboard, PanelsTopLeft, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
 import type { ResultsView } from '../utils/scan-overview'
 
 interface Props {
@@ -24,14 +24,14 @@ function ScanElapsed() {
     return () => window.clearInterval(timer)
   }, [start])
   return <span role="timer" aria-label="Time elapsed" title="Time elapsed">
-    {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
+    {Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')}
   </span>
 }
 
 export function BottomBar({ view, onView, scanning, scanName, premium, cleaning, canRescan,
   onScan, onCancelScan, onOptions, onSmartClean }: Props) {
   const mod = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl+'
-  return <footer className="scan-bar glass-bar" data-scanning={scanning}>
+  return <footer className="scan-bar glass-bar">
     <div className="scan-views" role="group" aria-label="Results view">
       <button type="button" aria-pressed={view === 'overview'} onClick={() => onView('overview')}
         aria-keyshortcuts="Meta+1 Control+1" title={'Overview (' + mod + '1)'}>
@@ -43,9 +43,8 @@ export function BottomBar({ view, onView, scanning, scanName, premium, cleaning,
       </button>
     </div>
     {scanning ? <>
-      <div className="scan-trail" aria-hidden="true" />
       <div className="scan-running">
-        <span role="status">{scanName} in progress</span>
+        <Clock3 size={15} aria-hidden="true" />
         <ScanElapsed />
       </div>
       <button type="button" className="scan-button" onClick={onCancelScan}>Cancel scan</button>

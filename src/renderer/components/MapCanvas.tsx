@@ -4,7 +4,6 @@ import type { DiskEntry } from '../types'
 import { formatSize } from '../utils/format'
 import { mapLayout, MAP_GAP, share } from '../utils/storage-map'
 import { getVirtualWindow } from '../utils/virtual-list'
-import { MapScanActivity } from './ScanningLoader'
 import { MapItem, type MapActions } from './MapItems'
 
 interface MapProps {
@@ -13,15 +12,14 @@ interface MapProps {
   smaller: boolean
   openSmaller: (start: number) => void
   back: () => void
-  scanning: boolean
-  scannedCount: number
+  filter: string
 }
 
 function countLabel(count: number) {
   return count.toLocaleString() + (count === 1 ? ' item' : ' items')
 }
 
-export function MapCanvas({ entries, actions, smaller, openSmaller, back, scanning, scannedCount }: MapProps) {
+export function MapCanvas({ entries, actions, smaller, openSmaller, back, filter }: MapProps) {
   const ref = useRef<HTMLDivElement>(null)
   const more = useRef<HTMLButtonElement>(null)
   const up = useRef<HTMLButtonElement>(null)
@@ -41,7 +39,7 @@ export function MapCanvas({ entries, actions, smaller, openSmaller, back, scanni
   useLayoutEffect(() => {
     setScrollTop(0)
     if (ref.current) ref.current.scrollTop = 0
-  }, [entries])
+  }, [filter, smaller])
   useLayoutEffect(() => {
     if (wasSmaller.current === smaller) return
     wasSmaller.current = smaller
@@ -56,7 +54,7 @@ export function MapCanvas({ entries, actions, smaller, openSmaller, back, scanni
   const hasShelf = remaining > 0 && shelfHeight > 0
   const active = actions.active
   const linked = active && entries.slice(0, blocks.length + previews).includes(active)
-  const canZoom = !smaller && !scanning && h >= 120 && entries.length > 1 && entries[0].sizeKB !== entries.at(-1)?.sizeKB
+  const canZoom = !smaller && h >= 120 && entries.length > 1 && entries[0].sizeKB !== entries.at(-1)?.sizeKB
   // Small entries use equal-sized tiles so they remain legible even when
   // their sizes differ by orders of magnitude. Mount only the visible rows.
   const columns = Math.max(1, Math.floor((w + MAP_GAP) / 172))
@@ -81,7 +79,6 @@ export function MapCanvas({ entries, actions, smaller, openSmaller, back, scanni
           <span>{smaller ? entries.length.toLocaleString() + (entries.length === 1 ? ' smaller item' : ' smaller items') : countLabel(entries.length)}</span>
         </>}
       </div>
-      {scanning && <MapScanActivity scannedCount={scannedCount} />}
       {canZoom && <div className="map-detail">
         {detail > 0 ? <button type="button" className="map-reset" onClick={() => setDetail(0)}
           aria-label="Restore proportional sizes" title="Restore proportional sizes">
@@ -110,7 +107,7 @@ export function MapCanvas({ entries, actions, smaller, openSmaller, back, scanni
         {hasShelf && <section className="map-shelf" data-compact={!previews} data-linked={!!active && !linked} style={{ height: shelfHeight }}>
           <div className="shelf-heading">
             {previews > 0 && <h3>Smaller items <span>{formatSize(total - shown)}</span></h3>}
-            {remaining > previews && <button type="button" ref={more} disabled={scanning}
+            {remaining > previews && <button type="button" ref={more}
               aria-label={'View ' + remaining.toLocaleString() + ' smaller items'}
               onClick={() => openSmaller(blocks.length)}>
               {previews ? 'View all ' + remaining.toLocaleString()

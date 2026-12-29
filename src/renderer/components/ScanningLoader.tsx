@@ -1,3 +1,5 @@
+import { ArrowRight } from 'lucide-react'
+
 // A miniature storage map. Only the light moves, even between scanner batches.
 function ScanGraphic() {
   return <span className="scan-graphic" aria-hidden="true">
@@ -19,17 +21,27 @@ function scanCount(count: number) {
   return count.toLocaleString() + (count === 1 ? ' item checked' : ' items checked')
 }
 
-export function MapScanActivity({ scannedCount }: { scannedCount: number }) {
-  return <div className="map-scan-activity">
-    <ScanGraphic />
-    <span>{scanCount(scannedCount)}</span>
+// Keep the status in the window frame, outside the map and its inspectors.
+// The count updates on each batch. Announce the scan name only once.
+export function ScanActivity({ scanName, scannedCount }: { scanName: string; scannedCount: number }) {
+  return <div className="scan-activity">
+    <span role="status">{scanName} in progress</span>
+    <span className="scan-sweep" aria-hidden="true" />
+    <span className="scan-count">{scanCount(scannedCount)}</span>
   </div>
 }
 
-export function ScanningLoader({ scannedCount, folderName }: { scannedCount: number; folderName?: string }) {
+export function ScanningLoader({ folderName, onExplore, scannedCount }: {
+  folderName?: string
+  onExplore?: () => void
+  scannedCount?: number
+}) {
   return <div className="scan-progress scan-loading">
     <ScanGraphic />
     <h2 title={folderName}>Scanning{folderName && <> <bdi>{folderName}</bdi></>}…</h2>
-    <p>{scanCount(scannedCount)}</p>
+    {scannedCount !== undefined && <p>{scanCount(scannedCount)}</p>}
+    {onExplore && <button type="button" className="scan-explore" onClick={onExplore}>
+      Explore storage map <ArrowRight size={15} aria-hidden="true" />
+    </button>}
   </div>
 }

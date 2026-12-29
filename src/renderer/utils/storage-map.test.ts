@@ -1,12 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import type { DiskEntry } from '../types'
-import { mapLayout, share, MAP_GAP } from './storage-map'
+import { mapLayout, share, smallerItemFilter, MAP_GAP } from './storage-map'
 
 function items(...sizes: number[]): DiskEntry[] {
   return sizes.map((sizeKB, i) => ({ path: '/test/' + i, name: String(i), sizeKB, isDir: i % 2 === 0 }))
 }
 
 describe('storage map', () => {
+  it('keeps the open group through new batches, using current sizes and dropping removed items', () => {
+    const before = items(600, 20, 10)
+    const included = smallerItemFilter(before, 1, false)
+    const changed = { ...before[2], sizeKB: 88 }
+    const after = [{ ...before[0], name: 'new', path: '/test/new' }, before[0], changed]
+    expect(after.filter(included)).toEqual([changed])
+  })
+  it('distinguishes same-name folders when Quick Scan refreshes its root rows', () => {
+    const sameName = ['/a/cache', '/b/cache'].map(path => ({ path, name: 'cache', sizeKB: 9, isDir: true }))
+    const included = smallerItemFilter(sameName, 1, true)
+    expect(sameName.map(item => ({ ...item })).filter(included)).toEqual([sameName[1]])
+  })
   it('keeps actual area proportions without raising the minimum or capping the largest', () => {
     const data = items(800, 200)
     const layout = mapLayout(data, 1000, 460, 0)

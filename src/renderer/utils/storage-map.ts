@@ -9,6 +9,15 @@ const LIMIT = 120
 const ASPECT = 1.58
 export type MapRect = { x: number; y: number; w: number; h: number }
 
+// Keep the group the user opened even if later batches move the boundary.
+// Siblings share a parent, so only multi-folder Quick Scan needs full paths.
+export function smallerItemFilter(entries: readonly DiskEntry[], start: number, virtualRoot: boolean) {
+  const key = (entry: DiskEntry) => virtualRoot ? entry.path : entry.name
+  const members = new Set<string>()
+  for (let i = start; i < entries.length; i++) members.add(key(entries[i]))
+  return (entry: DiskEntry) => members.has(key(entry))
+}
+
 export function share(size: number, total: number) {
   if (!size || !total) return '0%'
   if (size === total) return '100%'

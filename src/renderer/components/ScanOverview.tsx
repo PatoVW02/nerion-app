@@ -37,7 +37,7 @@ interface Props {
 export function ScanOverview({ homeDir, scanName, scope, scanning, scannedCount, summary, issues, protectedOnly, entries, temporary, coverage, onBreakdown,
   windows, permanent, premium, changed, cleaning, draft, categories, onReview, onClean, onMap, onExplore, onRetry }: Props) {
   const largest = useMemo(() => scanning ? [] : largestEntries(entries), [entries, scanning])
-  if (scanning) return <ScanningLoader scannedCount={scannedCount} folderName={scope} />
+  if (scanning) return <ScanningLoader folderName={scope} onExplore={onMap} />
   const status = scanStatus(summary)
   const stopped = status === 'cancelled' || status === 'failed'
   const size = temporary.reduce((sum, entry) => sum + entry.sizeKB, 0)

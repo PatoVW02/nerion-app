@@ -4,9 +4,10 @@ import { Search, X } from 'lucide-react'
 import type { ProtectionFor } from '../../shared/protection'
 import { ScanReportButton, type ScanReportProps } from './ScanReport'
 import { EmptyState } from './EmptyState'
-import { MapScanActivity, ScanningLoader } from './ScanningLoader'
+import { ScanningLoader } from './ScanningLoader'
 import { SelectionBar } from './SelectionBar'
 import { getVirtualWindow } from '../utils/virtual-list'
+import { smallerItemFilter } from '../utils/storage-map'
 import { MapCanvas } from './MapCanvas'
 import { folderTones, MapItem, type MapActions } from './MapItems'
 import { pathBasename } from '../utils/path'
@@ -17,7 +18,6 @@ interface TreemapViewProps extends ScanReportProps {
   virtualRoot: boolean
   entries: DiskEntry[]
   scanning: boolean
-  scannedCount: number
   scanningPath?: string
   error: string | null
   selectedPaths: Set<string>
@@ -85,7 +85,6 @@ export function TreemapView({
   virtualRoot,
   entries,
   scanning,
-  scannedCount,
   scanningPath,
   onInfo,
   error,
@@ -98,10 +97,16 @@ export function TreemapView({
   onDeselect,
   onContinue,
 }: TreemapViewProps) {
-  const [active, highlight] = useState<DiskEntry | null>(null)
-  const [subset, setSubset] = useState<{ source: DiskEntry[]; items: DiskEntry[]; query: string } | null>(null)
-  const smaller = subset?.source === entries ? subset : null
-  const currentEntries = smaller?.items ?? entries
+  const [hovered, highlight] = useState<DiskEntry | null>(null)
+  const [subset, setSubset] = useState<{
+    folder?: string; includes: (entry: DiskEntry) => boolean; query: string
+  } | null>(null)
+  const smaller = subset?.folder === scanningPath ? subset : null
+  // Keep membership stable as the map repacks. Resolve against the current
+  // entries so a size change or removal never leaves a stale tile.
+  const currentEntries = useMemo(() => smaller
+    ? entries.filter(smaller.includes)
+    : entries, [entries, smaller])
   const listViewportRef = useRef<HTMLDivElement>(null)
   const listScrollFrame = useRef<number | null>(null)
   const [listViewportHeight, setListViewportHeight] = useState(0)
@@ -190,38 +195,42 @@ export function TreemapView({
   useLayoutEffect(() => {
     setQuery('')
     setSubset(null)
-    highlight(null)
   }, [scanningPath])
   useLayoutEffect(() => {
-    highlight(null)
-    if (!smaller && subset) setSubset(null)
-  }, [term, smaller, subset, entries])
+    if (smaller && !currentEntries.length) {
+      setQuery(smaller.query)
+      setSubset(null)
+    }
+  }, [smaller, currentEntries])
   useLayoutEffect(() => {
+    if (!scanning && !virtualRoot) highlight(item => item && entries.includes(item) ? item : null)
+  }, [scanning, virtualRoot, entries])
+  // A scan batch can change the largest item, and completion changes the
+  // source array. Neither should send someone back to the top of the list.
+  useLayoutEffect(() => {
+    highlight(null)
     setListScrollTop(0)
     if (listViewportRef.current) listViewportRef.current.scrollTop = 0
-  }, [term, smaller])
-
-  const firstEntryPath = entries[0]?.path ?? ''
-
-  const scanKey = `${firstEntryPath}:${scanning ? 'scanning' : 'done'}`
+  }, [scanningPath, term, smaller])
   useEffect(() => {
     setItemDates({})
-    setListScrollTop(0)
-    if (listViewportRef.current) listViewportRef.current.scrollTop = 0
-  }, [scanKey])
+  }, [scanningPath, scanning])
 
   const visibleEntries = useMemo(() => currentEntries.filter(e => e.sizeKB > 0 &&
     (!term || e.name.toLocaleLowerCase().includes(term))), [currentEntries, term])
 
   function openSmaller(start: number) {
-    if (scanning) return
-    setSubset({ source: entries, items: visibleEntries.slice(start), query })
+    setSubset({ folder: scanningPath, includes: smallerItemFilter(visibleEntries, start, virtualRoot), query })
     setQuery('')
   }
   function backToMap() {
     setQuery(smaller?.query ?? '')
     setSubset(null)
   }
+  // Quick Scan rebuilds its virtual root rows after every batch.
+  const active = hovered && virtualRoot
+    ? visibleEntries.find(entry => entry.path === hovered.path) ?? null
+    : hovered
   const tones = useMemo(() => folderTones(entries), [entries])
   const actions: MapActions = {
     tones, active, highlight, selectedPaths, homeDir, protectionFor, onNavigate, onToggleSelect, onContextMenu, onInfo,
@@ -465,16 +474,15 @@ export function TreemapView({
       <div className="storage-map">
         {term && !hasEntries ? (
           <div className="scan-progress">
-            {scanning && <MapScanActivity scannedCount={scannedCount} />}
             <p>{scanning ? 'No matches yet.' : smaller ? 'No matches among the smaller items.' : 'No matches in this folder.'}</p>
             <button className="scan-link" onClick={() => setQuery('')}>Clear filter</button>
             {smaller && <button className="scan-link" onClick={backToMap}>Back to map</button>}
           </div>
         ) : !hasEntries ? (
-          scanning ? <ScanningLoader scannedCount={scannedCount} folderName={folderName} />
+          scanning ? <ScanningLoader folderName={folderName} />
             : error ? <EmptyState type="error" error={error} /> : <EmptyState type="empty" />
         ) : <MapCanvas key={scanningPath} entries={visibleEntries} actions={actions}
-          scanning={scanning} scannedCount={scannedCount} smaller={!!smaller} openSmaller={openSmaller} back={backToMap} />}
+          filter={term} smaller={!!smaller} openSmaller={openSmaller} back={backToMap} />}
       </div>
     </div>
   )
