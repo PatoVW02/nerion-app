@@ -1,11 +1,12 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { DiskEntry, type ScanIssue, type ScanSummaryV1, type SuspiciousFinding } from '../types'
+import type { ScanBatch } from '../../shared/contracts'
 import { ScanTotals } from '../utils/scan-progress'
 import { ScanTree } from '../utils/scan-tree'
 import { isSameOrDescendantPath, normalizeUiPath } from '../utils/path'
 import { CANCELLED_SCAN_WARNING, resolveScanTargets, scanCompletionWarning } from '../utils/scan-state'
 
-export type TreeMap = Map<string, DiskEntry[]>
+export type TreeMap = ReadonlyMap<string, DiskEntry[]>
 
 export interface TreeScanState {
   tree: TreeMap
@@ -49,44 +50,20 @@ export function useTreeScanner(
 
   const removeEntries = useCallback((paths: string[]) => {
     const pathSet = new Set(paths.map(normalizeUiPath))
-    let changed = false
-
-    // Remove entries that appear as children inside their parent bucket
-    const updated = new ScanTree(internalTree.current)
-    for (const [dirPath, entries] of updated) {
-      const filtered = entries.filter(e => !pathSet.has(normalizeUiPath(e.path)))
-      if (filtered.length !== entries.length) {
-        updated.set(dirPath, filtered)
-        changed = true
-      }
-    }
-
-    // Also remove directory buckets for deleted paths and all their descendants.
-    // Without this, deleting ".venv" leaves the ".venv" bucket (and sub-buckets)
-    // in internalTree, so their children keep appearing in SmartClean / ReviewPanel.
-    for (const dirPath of updated.keys()) {
-      const directoryKey = normalizeUiPath(dirPath)
-      if ([...pathSet].some(p => isSameOrDescendantPath(directoryKey, p))) {
-        updated.delete(dirPath)
-        changed = true
-      }
-    }
-
-    const previousFindingCount = suspiciousFindings.current.size
+    if (!pathSet.size) return
+    const updated = internalTree.current.without(pathSet)
     for (const [id, finding] of suspiciousFindings.current) {
       if ([...pathSet].some((deletedPath) => isSameOrDescendantPath(normalizeUiPath(finding.path), deletedPath))) {
         suspiciousFindings.current.delete(id)
       }
     }
 
-    if (changed || previousFindingCount !== suspiciousFindings.current.size) {
-      internalTree.current = updated
-      setState(prev => ({
-        ...prev,
-        tree: updated,
-        suspiciousFindings: [...suspiciousFindings.current.values()],
-      }))
-    }
+    internalTree.current = updated
+    setState(prev => ({
+      ...prev,
+      tree: updated,
+      suspiciousFindings: [...suspiciousFindings.current.values()],
+    }))
   }, [])
 
   const cancelScan = useCallback(() => {
@@ -157,7 +134,8 @@ export function useTreeScanner(
       batchTimer.current = setTimeout(() => flushBatch(false), 250)
     }
 
-    const unsubscribe = window.electronAPI.onScanBatch(({ scanId, events, work }) => {
+    const unsubscribe = window.electronAPI.onScanBatch(payload => {
+      const { scanId, events, work } = JSON.parse(payload) as ScanBatch
       if (scanId !== activeScanId.current) return
       if (work) (totals ??= new ScanTotals()).update(work)
       for (const event of events) {

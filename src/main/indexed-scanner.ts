@@ -1,7 +1,10 @@
 import * as path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { SCAN_PROTOCOL_VERSION, type ScanEntryV1, type ScanEventV1, type ScanSummaryV1 } from '../shared/contracts'
-import { beginScanMutationGuard, commitVerifiedScanIndex, getVerifiedScanIndex } from './scan-index'
+import { SCAN_PROTOCOL_VERSION, type ScanEventV1, type ScanSummaryV1 } from '../shared/contracts'
+import {
+  beginScanMutationGuard, commitVerifiedScanIndex, createIndexEncoder, getVerifiedScanIndex,
+  replayIndexEntry, type IndexEntry,
+} from './scan-index'
 import { recordLocalScanMetric } from './scan-performance'
 import { scanDirectoryStreaming as scanFilesystemStreaming, type ScanCompletion, type ScanOptions } from './scanner'
 
@@ -58,7 +61,8 @@ export function scanDirectoryIndexedStreaming(
   const indexable = path.parse(absolute).root !== absolute
   const runFilesystemScan = () => {
     let mutationGuard = indexable ? beginScanMutationGuard(dirPath) : null
-    let captured: ScanEntryV1[] | null = indexable ? [] : null
+    const encode = indexable ? createIndexEncoder() : null
+    let captured: IndexEntry[] | null = indexable ? [] : null
     const discard = () => {
       mutationGuard?.dispose()
       mutationGuard = null
@@ -68,10 +72,10 @@ export function scanDirectoryIndexedStreaming(
       dirPath,
       options,
       (event) => {
-        if (captured) {
+        if (captured && encode) {
           if (cancelled || event.event === 'issue') discard()
           else if (event.event === 'entry') {
-            if (captured.length < MAX_CAPTURED_INDEX_ENTRIES) captured.push(event)
+            if (captured.length < MAX_CAPTURED_INDEX_ENTRIES) captured.push(encode(event))
             else discard()
           }
         }
@@ -120,7 +124,7 @@ export function scanDirectoryIndexedStreaming(
       }
       const end = Math.min(cachedEntries.length, offset + REPLAY_CHUNK_SIZE)
       for (let index = offset; index < end; index += 1) {
-        onEvent({ ...cachedEntries[index], scanId: options.scanId, rootId: options.rootId })
+        onEvent(replayIndexEntry(cachedEntries[index], options.scanId, options.rootId))
         emitted += 1
       }
       const ready = options.waitForRoom?.()

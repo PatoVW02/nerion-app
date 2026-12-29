@@ -81,8 +81,9 @@ export function createCleanupCollector(
 
   // Foreground rows already share a parent. Avoid reconstructing paths for
   // ordinary files outside the four direct-content locations.
+  const includesAllFiles = (folder: string) => direct.has(key(folder))
   function considerFolder(folder: string, entries: DiskEntry[]) {
-    const includeFiles = direct.has(key(folder))
+    const includeFiles = includesAllFiles(folder)
     for (const entry of entries) {
       if (includeFiles || entry.isDir || potentialStorageFile(entry.name)) consider(entry)
     }
@@ -141,5 +142,5 @@ export function createCleanupCollector(
     return { allCleanable, downloads: [...downloads.values()], manual, cautionFor: (path: string) => warnings.get(key(path)), overlapsReview: (path: string) => protectedByReview(key(path)) }
   }
 
-  return { consider, considerFolder, finish }
+  return { consider, considerFolder, includesAllFiles, finish }
 }

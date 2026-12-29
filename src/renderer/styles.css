@@ -76,6 +76,13 @@ body,
   box-shadow: inset 0 1px 0 var(--glass-highlight);
 }
 
+/* These bars sit beside the content, over the native window material.
+   A second blur here would redraw the same flat backdrop on every tick. */
+:root[data-material='vibrancy'] .app-shell > .glass-bar {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .glass-popover {
   background: var(--glass-popover);
   backdrop-filter: blur(var(--glass-blur-panel)) saturate(var(--glass-saturation));

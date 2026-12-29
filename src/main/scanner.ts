@@ -51,9 +51,50 @@ function issueEvent(options: ScanOptions, issue: ScanIssue): ScanIssueV1 {
   }
 }
 
-function parseNativeEvent(line: string, options: ScanOptions): ScanEventV1 | null {
+// Each packet begins with an explicit Mac folder. Never carry state across
+// packets, accept a new path separator in a name or round a link identifier.
+function decodeEntries(rows: unknown, options: ScanOptions): ScanEntryV1[] | null {
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > 256) return null
+  const entries = new Array<ScanEntryV1>(rows.length)
+  let prefix = ''
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    if (!Array.isArray(row)) return null
+    const [folder, name, bytes, flags] = row
+    if (folder !== null) {
+      if (typeof folder !== 'string' || !folder.startsWith('/') || !folder.endsWith('/') ||
+          folder.includes('\0') || /\/(?:\.|\.\.)\//.test(folder)) return null
+      prefix = folder
+    }
+    if (!prefix || typeof name !== 'string' || !name || name === '.' || name === '..' ||
+        name.includes('/') || name.includes('\0') || !Number.isInteger(bytes) || bytes < 0 ||
+        !Number.isInteger(flags) || flags < 0 || flags > 7) return null
+    const isDir = (flags & 1) !== 0
+    const duplicate = (flags & 2) !== 0
+    if (isDir) {
+      if (duplicate || row.length !== 5 || !Number.isSafeInteger(row[4]) || row[4] < 0) return null
+    } else if (row.length === 6) {
+      if (typeof row[4] !== 'string' || typeof row[5] !== 'string' ||
+          !/^\d+$/.test(row[4]) || !/^\d+$/.test(row[5])) return null
+    } else if (row.length !== 4 || duplicate) return null
+    entries[i] = {
+      protocolVersion: SCAN_PROTOCOL_VERSION, event: 'entry', scanId: options.scanId, rootId: options.rootId,
+      name, path: prefix + name, allocatedBytes: bytes, sizeKB: Math.ceil(bytes / 1024), isDir,
+      device: row.length === 6 ? row[4] : null, inode: row.length === 6 ? row[5] : null,
+      hardlinkDuplicate: duplicate, locked: (flags & 4) !== 0 || undefined, latestChange: isDir ? row[4] : undefined,
+    }
+  }
+  return entries
+}
+
+function parseNativeEvent(line: string, options: ScanOptions): ScanEventV1 | ScanEntryV1[] | null {
   try {
-    const value = JSON.parse(line) as Partial<ScanEventV1> & Record<string, unknown>
+    const parsed = JSON.parse(line)
+    if (parsed?.event === 'entries') {
+      if (parsed.protocolVersion !== SCAN_PROTOCOL_VERSION || parsed.scanId !== options.scanId || parsed.rootId !== options.rootId) return null
+      return decodeEntries(parsed.rows, options)
+    }
+    const value = parsed as Partial<ScanEventV1> & Record<string, unknown>
     if (value.protocolVersion !== SCAN_PROTOCOL_VERSION) return null
     if (value.scanId !== options.scanId || value.rootId !== options.rootId) return null
 
@@ -116,6 +157,9 @@ function spawnNativeScanner(
   const scannerPath = getAppPlatform() === 'windows' ? dirPath.replace(/\//g, '\\') : dirPath
   const profile = options.profile ?? 'interactive'
   const scannerArgs = [scannerPath, options.scanId, options.rootId, profile]
+  if (globalThis.process.platform === 'darwin' && profile === 'interactive' && scannerPath.startsWith('/')) {
+    scannerArgs.push('--compact-v1')
+  }
   const { command, args } = nativeScannerLaunch(binary, scannerArgs, profile, globalThis.process.platform)
   const process = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
   let buffer = ''
@@ -143,7 +187,10 @@ function spawnNativeScanner(
       }))
       return
     }
-    if (event.event === 'summary') scannerSummary = event
+    if (Array.isArray(event)) {
+      emittedEntries += event.length
+      for (const entry of event) onEvent(entry)
+    } else if (event.event === 'summary') scannerSummary = event
     else {
       if (event.event === 'entry') emittedEntries += 1
       else emittedIssues += 1

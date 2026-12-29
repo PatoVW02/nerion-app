@@ -98,7 +98,7 @@ export type ScanEventV1 = ScanEntryV1 | ScanIssueV1 | ScanSuspiciousV1 | ScanSum
 // the main process. Entries need only their original path, display size and flags.
 // The first entry in every batch includes its native directory prefix (with
 // separator). Siblings can reuse it until the next prefix in the same batch.
-export type ScanRow = [name: string, sizeKB: number, isDir: boolean, hardlinkDuplicate: boolean, prefix?: string, latestChange?: number]
+export type ScanRow = [name: string, sizeKB: number, isDir: boolean, hardlinkDuplicate: boolean, prefix?: string | null, latestChange?: number]
 export type ScanBatchItem = ScanRow | Exclude<ScanEventV1, ScanEntryV1>
 // Sent with the first batch and when a root finishes, never per entry.
 // Only the order of the roots matters. No paths are needed for prediction.

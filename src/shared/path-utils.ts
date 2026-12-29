@@ -12,6 +12,10 @@ function stripTrailingSeparators(value: string, platform: AppPlatform): string {
 
 /** Preserve the native path for I/O; use this key only for comparisons. */
 export function pathComparisonKey(value: string, platform: AppPlatform): string {
+  // Canonical absolute Mac paths make up almost every saved scan record.
+  // Keep the full normalizer for other inputs, including dot segments.
+  if (platform === 'macos' && value.startsWith('/') && !value.endsWith('/') &&
+      !/\/(?:\/|\.{1,2}(?:\/|$))/.test(value)) return value
   // Do not let the host OS decide how a path from another platform is parsed.
   const normalized = stripTrailingSeparators(
     platform === 'windows' ? path.win32.normalize(value) : path.posix.normalize(value),

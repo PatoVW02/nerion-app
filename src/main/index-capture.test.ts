@@ -11,7 +11,8 @@ const state = vi.hoisted(() => ({
   emit: null as ((event: ScanEventV1) => void) | null,
   done: null as ((completion: ScanCompletion) => void) | null,
 }))
-vi.mock('./scan-index', () => ({
+vi.mock('./scan-index', async importOriginal => ({
+  ...await importOriginal<typeof import('./scan-index')>(),
   getVerifiedScanIndex: state.lookup,
   beginScanMutationGuard: state.guard,
   commitVerifiedScanIndex: state.commit,

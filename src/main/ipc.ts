@@ -658,7 +658,9 @@ export function registerIpcHandlers(): void {
             volumeItems: paths.length === 1 && paths[0] === '/' ? startupItems : undefined,
           }
         }
-        event.sender.send('scan-events', batch)
+        // Cross the isolated renderer bridge once per packet. Sending a tree
+        // of arrays makes Electron copy and freeze every individual row.
+        event.sender.send('scan-events', JSON.stringify(batch))
       }
     }, { maxBatchSize: 512 })
     const send = (event: ScanEventV1) => {

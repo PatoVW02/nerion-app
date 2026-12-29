@@ -90,6 +90,7 @@ struct ScanContext<W: Write> {
     root_id: String,
     mirrors: HashSet<PathBuf>,
     writer: W,
+    batch: Option<EntryBatch>,
     seen_hardlinks: HashSet<(u64, u64)>,
     entry_count: u64,
     issue_count: u64,
@@ -225,7 +226,80 @@ fn option_number(value: Option<u64>) -> std::borrow::Cow<'static, str> {
     }
 }
 
+// The desktop app opts into short, self-contained packets. Keep the
+// single-event protocol for older clients, background jobs and diagnostics.
+#[derive(Default)]
+struct EntryBatch {
+    rows: String,
+    prefix: String,
+    count: usize,
+}
+
+impl EntryBatch {
+    fn string(&mut self, value: &str) {
+        if value.bytes().any(|b| b < 32 || b == b'"' || b == b'\\') {
+            self.rows.push_str(&json_string(value));
+        } else {
+            self.rows.push('"');
+            self.rows.push_str(value);
+            self.rows.push('"');
+        }
+    }
+
+    fn append(
+        &mut self,
+        path: &str,
+        bytes: u64,
+        directory: bool,
+        identity: (Option<u64>, Option<u64>),
+        duplicate: bool,
+        details: (u64, bool),
+    ) {
+        use std::fmt::Write;
+        let (latest, locked) = details;
+        let (prefix, name) = path.split_at(path.rfind('/').map_or(0, |pos| pos + 1));
+        if self.count != 0 {
+            self.rows.push(',');
+        }
+        self.rows.push('[');
+        if self.count != 0 && prefix == self.prefix {
+            self.rows.push_str("null");
+        } else {
+            self.string(prefix);
+            self.prefix.clear();
+            self.prefix.push_str(prefix);
+        }
+        self.rows.push(',');
+        self.string(name);
+        let flags = u8::from(directory) | (u8::from(duplicate) << 1) | (u8::from(locked) << 2);
+        let _ = write!(self.rows, ",{bytes},{flags}");
+        if directory {
+            let _ = write!(self.rows, ",{latest}");
+        } else if let (Some(device), Some(inode)) = identity {
+            let _ = write!(self.rows, ",\"{device}\",\"{inode}\"");
+        }
+        self.rows.push(']');
+        self.count += 1;
+    }
+}
+
 impl<W: Write> ScanContext<W> {
+    fn flush_batch(&mut self) {
+        let Some(batch) = self.batch.as_mut() else {
+            return;
+        };
+        if batch.count == 0 {
+            return;
+        }
+        let _ = writeln!(
+            self.writer,
+            "{{\"protocolVersion\":{},\"event\":\"entries\",\"scanId\":{},\"rootId\":{},\"rows\":[{}]}}",
+            PROTOCOL_VERSION, self.scan_id, self.root_id, batch.rows,
+        );
+        batch.rows.clear();
+        batch.count = 0;
+    }
+
     fn write_entry(
         &mut self,
         full_path: &str,
@@ -235,24 +309,39 @@ impl<W: Write> ScanContext<W> {
         hardlink_duplicate: bool,
         (latest_change, locked): (u64, bool),
     ) {
-        let _ = writeln!(
-            self.writer,
-            "{{\"protocolVersion\":{},\"event\":\"entry\",\"scanId\":{},\"rootId\":{},\"path\":{},\"allocatedBytes\":{},\"isDir\":{},\"device\":{},\"inode\":{},\"hardlinkDuplicate\":{}{}{}}}",
-            PROTOCOL_VERSION,
-            self.scan_id,
-            self.root_id,
-            json_string(full_path),
-            allocated_bytes,
-            is_dir,
-            option_number(device),
-            option_number(inode),
-            hardlink_duplicate,
-            if is_dir { format!(",\"latestChange\":{}", latest_change) } else { String::new() },
-            if locked { ",\"locked\":true" } else { "" },
-        );
+        if let Some(batch) = &mut self.batch {
+            batch.append(
+                full_path,
+                allocated_bytes,
+                is_dir,
+                (device, inode),
+                hardlink_duplicate,
+                (latest_change, locked),
+            );
+            if batch.count >= 256 || batch.rows.len() >= 64 * 1024 {
+                self.flush_batch();
+            }
+        } else {
+            let _ = writeln!(
+                self.writer,
+                "{{\"protocolVersion\":{},\"event\":\"entry\",\"scanId\":{},\"rootId\":{},\"path\":{},\"allocatedBytes\":{},\"isDir\":{},\"device\":{},\"inode\":{},\"hardlinkDuplicate\":{}{}{}}}",
+                PROTOCOL_VERSION,
+                self.scan_id,
+                self.root_id,
+                json_string(full_path),
+                allocated_bytes,
+                is_dir,
+                option_number(device),
+                option_number(inode),
+                hardlink_duplicate,
+                if is_dir { format!(",\"latestChange\":{}", latest_change) } else { String::new() },
+                if locked { ",\"locked\":true" } else { "" },
+            );
+        }
         self.entry_count += 1;
         let (yield_every, duration) = self.profile.yield_policy();
         if self.entry_count.is_multiple_of(yield_every) {
+            self.flush_batch();
             let _ = self.writer.flush();
             if !duration.is_zero() {
                 thread::sleep(duration);
@@ -261,6 +350,7 @@ impl<W: Write> ScanContext<W> {
     }
 
     fn write_issue(&mut self, valid_path: &str, code: &str, message: &str) {
+        self.flush_batch();
         let line = format!(
             "{{\"protocolVersion\":{},\"event\":\"issue\",\"scanId\":{},\"rootId\":{},\"issue\":{{\"path\":{},\"code\":{},\"message\":{}}}}}",
             PROTOCOL_VERSION,
@@ -275,6 +365,7 @@ impl<W: Write> ScanContext<W> {
     }
 
     fn write_summary(&mut self, latest_change: u64) {
+        self.flush_batch();
         let complete = self.issue_count == 0;
         let journal_id = self
             .journal_id
@@ -596,6 +687,9 @@ fn main() {
         .and_then(|value| value.into_string().ok())
         .unwrap_or_else(|| "root-0".to_string());
     let profile = ScanProfile::parse(args.next().as_deref().and_then(|value| value.to_str()));
+    let compact = cfg!(target_os = "macos")
+        && profile == ScanProfile::Interactive
+        && args.next().as_deref() == Some(std::ffi::OsStr::new("--compact-v1"));
     apply_process_priority(profile);
 
     // Capture the journal cursor before traversal. FSEvents can then replay
@@ -607,6 +701,7 @@ fn main() {
         scan_id: json_string(&scan_id),
         root_id: json_string(&root_id),
         mirrors: volume_mirrors(&target),
+        batch: compact.then(EntryBatch::default),
         writer: io::BufWriter::with_capacity(64 * 1024, stdout.lock()),
         seen_hardlinks: HashSet::new(),
         entry_count: 0,
@@ -646,6 +741,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packets_share_only_consecutive_prefixes_and_keep_lossless_metadata() {
+        let mut batch = EntryBatch::default();
+        batch.append("/a/ñ", 4096, false, (None, None), false, (0, false));
+        batch.append("/a/folder", 8192, true, (None, None), false, (77, true));
+        batch.append(
+            "/b/link",
+            0,
+            false,
+            (Some(4), Some(u64::MAX)),
+            true,
+            (0, false),
+        );
+        assert_eq!(
+            batch.rows,
+            r#"["/a/","ñ",4096,0],[null,"folder",8192,5,77],["/b/","link",0,2,"4","18446744073709551615"]"#
+        );
+        batch.rows.clear();
+        batch.count = 0;
+        batch.append("/b/a\n\\b", 10, false, (None, None), false, (0, false));
+        assert_eq!(batch.rows, r#"["/b/","a\n\\b",10,0]"#);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -715,6 +833,7 @@ mod tests {
             root_id: json_string("root-fixture"),
             mirrors: HashSet::new(),
             writer: Vec::<u8>::new(),
+            batch: None,
             seen_hardlinks: HashSet::new(),
             entry_count: 0,
             issue_count: 0,

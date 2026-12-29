@@ -34,6 +34,7 @@ import { WhatsNewModal } from './components/WhatsNewModal'
 import { getDefaultQuickScanFolders, getQuickScanRootPath } from '../shared/policy'
 import { isSameOrDescendantPath, normalizeUiPath } from './utils/path'
 import { usePlatformAppearance } from './hooks/usePlatformAppearance'
+import { ScanTree } from './utils/scan-tree'
 import { canStartFileScan, quickScanRoots } from './utils/scan-state'
 import { requiresStorageReview } from '../shared/storage-guide'
 import { createCleanupCollector } from '../shared/cleanup-candidates'
@@ -50,7 +51,7 @@ interface UpdateToastState {
   downloaded: boolean
 }
 
-function getTreeEntries(tree: Map<string, DiskEntry[]>, targetPath: string | null): DiskEntry[] {
+function getTreeEntries(tree: ReadonlyMap<string, DiskEntry[]>, targetPath: string | null): DiskEntry[] {
   if (!targetPath) return []
 
   return tree.get(normalizeUiPath(targetPath)) ?? []
@@ -265,7 +266,8 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
     // Avoid walking a growing tree on every scanner batch. A parent can only be
     // evaluated after the scan has reported all protected descendants.
     if (!scanning) {
-      for (const [folder, entries] of tree) collector.considerFolder(folder, entries)
+      if (tree instanceof ScanTree) tree.collect(collector)
+      else for (const [folder, entries] of tree) collector.considerFolder(folder, entries)
     }
     const result = collector.finish()
     // Empty directories have no selectable contents in Smart Clean.

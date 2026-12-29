@@ -59,9 +59,38 @@ interface FSEventsModule {
   }
 }
 
+// A typical Quick Scan retains well over 100,000 ordinary files. Share
+// their directory and reconstruct only the current chunk during replay.
+// Unusual metadata, links, and directory timestamps stay on full records.
+export type IndexEntry = ScanEntryV1 | { prefix: string; name: string; allocatedBytes: number }
+
+export function createIndexEncoder() {
+  let prefix = ''
+  return (entry: ScanEntryV1): IndexEntry => {
+    if (configuredPlatform !== 'macos' || entry.isDir || entry.locked || entry.hardlinkDuplicate ||
+        entry.device !== null || entry.inode !== null || entry.latestChange !== undefined ||
+        entry.sizeKB !== Math.ceil(entry.allocatedBytes / 1024)) return entry
+    const { name, path, allocatedBytes } = entry
+    const cut = path.length - name.length
+    if (!name || cut < 1 || path[cut - 1] !== '/' || !path.endsWith(name) || name.includes('/')) return entry
+    if (prefix.length !== cut || !path.startsWith(prefix)) prefix = path.slice(0, cut)
+    return { prefix, name, allocatedBytes }
+  }
+}
+
+export function replayIndexEntry(entry: IndexEntry, scanId: string, rootId: string): ScanEntryV1 {
+  if (!('prefix' in entry)) return { ...entry, scanId, rootId }
+  return {
+    protocolVersion: 1, event: 'entry', scanId, rootId,
+    name: entry.name, path: entry.prefix + entry.name,
+    allocatedBytes: entry.allocatedBytes, sizeKB: Math.ceil(entry.allocatedBytes / 1024),
+    isDir: false, device: null, inode: null, hardlinkDuplicate: false,
+  }
+}
+
 interface RootIndex {
   root: string
-  entries: ScanEntryV1[]
+  entries: IndexEntry[]
   latestChange: number
   journalId: string | null
   trusted: boolean
@@ -103,7 +132,8 @@ function indexFilePath(root: string): string | null {
   return path.join(indexDirectory, `${hash}.jsonl`)
 }
 
-function toStoredEntry(entry: ScanEntryV1): StoredEntry {
+function toStoredEntry(row: IndexEntry): StoredEntry {
+  const entry = 'prefix' in row ? replayIndexEntry(row, 'index', 'index') : row
   return {
     type: 'entry',
     name: entry.name,
@@ -244,7 +274,7 @@ async function installWatcher(index: RootIndex, trustCurrentBaseline: boolean): 
   installSessionWatcher(index, trustCurrentBaseline)
 }
 
-function newRootIndex(root: string, entries: ScanEntryV1[], journalId: string | null, latestChange: number): RootIndex {
+function newRootIndex(root: string, entries: IndexEntry[], journalId: string | null, latestChange: number): RootIndex {
   return {
     root, entries, journalId, latestChange, trusted: false, dirty: false,
     lastUsedAt: Date.now(), stopWatcher: null, validation: null,
@@ -268,7 +298,8 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
     const lines = createInterface({ input: stream, crlfDelay: Infinity })
     lines.once('close', () => stream.destroy())
     let footerSeen = false
-    const entries: ScanEntryV1[] = []
+    const entries: IndexEntry[] = []
+    const encode = createIndexEncoder()
 
     for await (const line of lines) {
       if (loading?.dirty || epoch !== invalidationEpoch) return null
@@ -288,7 +319,7 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
         continue
       }
       if (!isStoredEntry(parsed, normalized) || entries.length >= MAX_INDEX_ENTRIES) return null
-      entries.push({
+      entries.push(encode({
         protocolVersion: 1,
         event: 'entry',
         scanId: 'index',
@@ -303,7 +334,7 @@ async function loadIndex(root: string): Promise<RootIndex | null> {
         hardlinkDuplicate: parsed.hardlinkDuplicate,
         latestChange: parsed.latestChange,
         locked: parsed.locked,
-      })
+      }))
     }
 
     if (!loading || !footerSeen || loading.dirty || epoch !== invalidationEpoch || indexes.has(key)) return null
@@ -433,7 +464,7 @@ export function hasResidentScanIndex(root: string): boolean {
   return !!index?.trusted && !index.dirty
 }
 
-export async function getVerifiedScanIndex(root: string): Promise<{ entries: readonly ScanEntryV1[]; latestChange: number } | null> {
+export async function getVerifiedScanIndex(root: string): Promise<{ entries: readonly IndexEntry[]; latestChange: number } | null> {
   const normalized = normalizedRoot(root)
   const key = rootKey(normalized)
   let index = indexes.get(key) ?? null
@@ -457,7 +488,7 @@ export async function getVerifiedScanIndex(root: string): Promise<{ entries: rea
   return { entries: index.entries, latestChange: index.latestChange }
 }
 
-export async function commitVerifiedScanIndex(root: string, entries: ScanEntryV1[], journalId: string | null, latestChange = 0): Promise<void> {
+export async function commitVerifiedScanIndex(root: string, entries: IndexEntry[], journalId: string | null, latestChange = 0): Promise<void> {
   const normalized = normalizedRoot(root)
   const key = rootKey(normalized)
   const previous = indexes.get(key)

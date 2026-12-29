@@ -158,3 +158,38 @@ describe('native scanner scheduling', () => {
     })
   })
 })
+
+describe('compact Mac native packets', () => {
+  const options = { scanId: 'scan', rootId: 'r' }
+  const parse = (rows: unknown, overrides = {}) => scannerTesting.parseNativeEvent(JSON.stringify({
+    protocolVersion: 1, event: 'entries', ...options, rows, ...overrides,
+  }), options)
+
+  it('keeps exact names, folder activity, link identity, flags and byte rounding', () => {
+    const events = parse([
+      ['/Users/a/', 'a\\b\n"ñ', 1025, 0],
+      [null, 'folder', 8192, 5, 40],
+      ['/else/', 'link', 0, 6, '3', '18446744073709551615'],
+    ])
+    expect(events).toMatchObject([
+      { ...options, path: '/Users/a/a\\b\n"ñ', isDir: false, allocatedBytes: 1025, sizeKB: 2 },
+      { ...options, path: '/Users/a/folder', isDir: true, locked: true, latestChange: 40 },
+      { ...options, path: '/else/link', hardlinkDuplicate: true, locked: true, device: '3', inode: '18446744073709551615' },
+    ])
+  })
+
+  it('rejects an entire malformed, oversized or mismatched packet', () => {
+    const valid = ['/', 'a', 2, 0]
+    expect(parse([valid], { scanId: 'old' })).toBeNull()
+    expect(parse([valid], { rootId: 'other' })).toBeNull()
+    expect(parse([valid], { protocolVersion: 9 })).toBeNull()
+    expect(parse([valid])).toHaveLength(1)
+    expect(parse([[null, 'x', 1, 0]])).toBeNull()
+    expect(parse(Array(257).fill(valid))).toBeNull()
+    for (const bad of [
+      [null, '../outside', 1, 0], ['/a/../', 'x', 1, 0], [null, 'x', 0, 1],
+      [null, 'x', 0, 2], [null, 'x', 0, 3, 3], [null, 'x', 0, 8], [null, 'x', -1, 0],
+      [null, 'x', 0, 0, '1', 200], [null, 'x', 1, 1, -2],
+    ]) expect(parse([valid, bad])).toBeNull()
+  })
+})

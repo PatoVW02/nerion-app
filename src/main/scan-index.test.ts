@@ -6,6 +6,8 @@ import type { ScanEntryV1 } from '../shared/contracts'
 import type { AppPlatform } from '../shared/platform'
 import {
   clearScanIndexes,
+  createIndexEncoder,
+  replayIndexEntry,
   commitVerifiedScanIndex,
   configureScanIndex,
   getVerifiedScanIndex,
@@ -66,4 +68,22 @@ describe('verified scan index', () => {
       type: 'entry',
     }, root)).toBe(false)
   })
+})
+
+it('replays ordinary files losslessly and leaves exceptional records intact', async () => {
+  testDirectory = await mkdtemp(path.join(tmpdir(), 'nerion-index-test-'))
+  configureScanIndex(testDirectory, { platform: 'macos', enableWatchers: false })
+  const encode = createIndexEncoder()
+  const file = { ...entry('/root', 'folder/one'), path: '/root/folder/one', name: 'one', device: null, inode: null }
+  for (const path of ['/root/folder/one', '/root/folder/two', '/root/other/ø']) {
+    const original = { ...file, path, name: path.split('/').at(-1)! }
+    const saved = encode(original)
+    expect(saved).not.toHaveProperty('path')
+    expect(replayIndexEntry(saved, 'new', 'next')).toEqual({ ...original, scanId: 'new', rootId: 'next' })
+  }
+  for (const row of [{ ...file, locked: true }, { ...file, device: '3', inode: '9' },
+      { ...file, hardlinkDuplicate: true }, { ...file, isDir: true, latestChange: 777 },
+      { ...file, name: 'stale' }, { ...file, sizeKB: 9 }]) {
+    expect(encode(row)).toBe(row)
+  }
 })

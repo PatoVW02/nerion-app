@@ -45,7 +45,7 @@ interface SmartCleanPanelProps {
   devEntries: DiskEntry[]
   projectGroups: DependencyProject[]
   allCleanable: Map<string, DiskEntry>
-  fullTree: Map<string, DiskEntry[]>
+  fullTree: ReadonlyMap<string, DiskEntry[]>
   suspiciousFindings: SuspiciousFinding[]
   securityAnalysis: ScanSummaryV1['securityAnalysis'] | null
   rootPath: string

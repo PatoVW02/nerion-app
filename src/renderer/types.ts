@@ -10,7 +10,6 @@ import type {
   LicenseSnapshot,
   PlatformAppearance,
   ScanEventV1,
-  ScanBatch,
   ScanIssue,
   ScanSummaryV1,
   SuspiciousFinding,
@@ -124,7 +123,7 @@ declare global {
       // Scanner
       startScan: (path: string | string[]) => string
       cancelScan: () => void
-      onScanBatch: (cb: (batch: ScanBatch) => void) => () => void
+      onScanBatch: (cb: (batch: string) => void) => () => void
       removeScanListeners: () => void
 
       // File operations

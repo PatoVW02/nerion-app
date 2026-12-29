@@ -5,7 +5,7 @@ import type { AnalysisRequest, AnalysisResult } from '../shared/analysis'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { UpdaterStatusEvent } from '../main/updater'
 import type { DriveSpace, PlatformInfo } from '../renderer/types'
-import type { BackgroundScanRunOutcome, DeleteBatchResult, DeleteItemStatus, LeftoverScanResult, LicenseSnapshot, PlatformAppearance, ScanBatch } from '../shared/contracts'
+import type { BackgroundScanRunOutcome, DeleteBatchResult, DeleteItemStatus, LeftoverScanResult, LicenseSnapshot, PlatformAppearance } from '../shared/contracts'
 
 // Single persistent listeners — callbacks are swapped, never re-registered.
 const updaterStatusCallbacks = new Set<(event: UpdaterStatusEvent) => void>()
@@ -36,8 +36,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return scanId
   },
   cancelScan: () => ipcRenderer.send('scan-cancel'),
-  onScanBatch: (cb: (batch: ScanBatch) => void) => {
-    const batchHandler = (_event: Electron.IpcRendererEvent, batch: ScanBatch) => cb(batch)
+  onScanBatch: (cb: (batch: string) => void) => {
+    const batchHandler = (_event: Electron.IpcRendererEvent, batch: string) => cb(batch)
     ipcRenderer.on('scan-events', batchHandler)
     return () => { ipcRenderer.off('scan-events', batchHandler) }
   },
