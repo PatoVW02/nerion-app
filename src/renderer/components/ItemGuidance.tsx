@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ChevronRight, Shield, Sparkles } from 'lucide-react'
 import { itemExplanation } from '../utils/item-explanation'
-import { activeMatches } from '../utils/shared-cache-review'
-import { DEFAULT_IDLE_DAYS } from '../utils/project-dependencies'
-import type { CacheItem } from '../utils/cache-groups'
+import type { ReviewedCacheItem } from '../utils/cache-groups'
 import { plural } from './CleanupGroupControls'
 import { CacheDetails } from './SharedCacheEvidence'
 import type { DiskEntry } from '../types'
@@ -18,30 +16,26 @@ interface Props {
 }
 
 // Prefer a concrete reason to generic advice, without changing eligibility.
-function cleanupAdvice(guide: StorageGuide | null, caution?: Caution, cache?: CacheItem, detail?: string) {
+function cleanupAdvice(guide: StorageGuide | null, caution?: Caution, cache?: ReviewedCacheItem, detail?: string) {
   if (caution) return 'Contains ' + cautions[caution] + '. Smart Clean skips this folder.'
-  if (cache?.blocked) return cache.blocked
+  if (cache) return cache.advice.detail
   if (guide?.kind === 'keep') return guide.impact
   if (detail) return detail
-  const evidence = cache?.evidence
-  if (evidence?.fragment) return 'This Gradle download didn’t finish. Check whether a project still needs it.'
-  if (guide?.kind === 'build' || evidence?.kind === 'generated')
-    return 'Let builds finish first. The next build may take longer.'
+  if (guide?.kind === 'build') return 'Let builds finish first. The next build may take longer.'
   if (guide?.kind === 'download') return 'Keep this for offline use. Downloading it again may require signing in.'
   if (guide?.kind === 'dependency') return 'Check for local edits. You may need to reinstall these packages.'
   return guide?.impact ?? 'Check the contents and make sure you can get this item back.'
 }
 
-export function LocalGuidance({ entry, homeDir, scanComplete, caution, cache, cacheDays = DEFAULT_IDLE_DAYS, detail }: Props & {
-  cache?: CacheItem; cacheDays?: number; detail?: string
+export function LocalGuidance({ entry, homeDir, scanComplete, caution, cache, detail }: Props & {
+  cache?: ReviewedCacheItem; detail?: string
 }) {
   const guide = withCaution(cache?.guide ?? storageGuide(entry.path, entry.isDir, homeDir), caution)
     ?? (detail ? null : itemExplanation(entry, homeDir))
-  const evidence = cache?.evidence
-  const inUse = evidence && activeMatches(evidence, cacheDays, Date.now()).length > 0
-  const kind = cache?.blocked || inUse ? 'keep' : evidence?.kind === 'unknown' ? 'review' : guide?.kind ?? 'review'
-  const label = inUse ? 'Keep for active projects' : kind === 'review' ? 'Check first'
-    : kind === 'dependency' ? 'Project packages' : storageLabels[kind]
+  const fallback = guide?.kind ?? 'review'
+  const kind = caution ? 'keep' : cache?.advice.tone ?? fallback
+  const label = caution ? 'Keep' : cache?.advice.label ?? (fallback === 'review' || fallback === 'build' ? 'Check first'
+    : fallback === 'dependency' ? 'Project packages' : storageLabels[fallback])
   const advice = cleanupAdvice(guide, caution, cache, detail)
   return (
     <section className="local-guidance" aria-label="Cleanup advice">
@@ -51,7 +45,7 @@ export function LocalGuidance({ entry, homeDir, scanComplete, caution, cache, ca
       <p>{advice}</p>
       {!scanComplete && <p className="info-warning">Scan incomplete. The size may be too low.</p>}
       {entry.hardlinkDuplicate && <p className="info-warning">This file has another name. Removing it may free no space.</p>}
-      {evidence && <CacheDetails evidence={evidence} days={cacheDays} />}
+      {cache?.evidence && <CacheDetails evidence={cache.evidence} active={cache.active} />}
     </section>
   )
 }

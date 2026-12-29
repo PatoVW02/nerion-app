@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { DiskEntry, ScanSummaryV1 } from '../types'
 import type { CacheReferences } from '../../shared/cache-references'
 import { createProjectIndex } from './project-dependencies'
-import { cacheSources, groupCaches, reviewCaches } from './cache-groups'
+import { cacheSources, groupCaches, reviewCaches, visibleCacheGroups } from './cache-groups'
 import { sharedReview } from './shared-cache-review'
 import { pathParent } from './path'
 import { createCleanupCollector } from '../../shared/cleanup-candidates'
@@ -50,17 +50,57 @@ function fixture() {
 }
 
 describe('shared cache decisions', () => {
+  it('checks projects regardless of cache age and keeps filtered totals within their scope', () => {
+    const { add, download, build } = fixture()
+    const fresh = add(home + '/.gradle/caches/8.11.1/transforms', true, 1)
+    fresh.sizeKB = 2500000
+    const old = download('8.11.1')
+    const unmatched = download('8.4')
+    download('8.5', false)
+    const { groups } = build()
+    const reviews = reviewCaches(groups, 90, now)
+    const [g] = reviews
+    expect(g).toMatchObject({ olderSharedKB: 600, olderLinkedKB: 200, suggestedKB: 0, reviewFirstKB: 200 })
+    expect(g.items[0].advice).toMatchObject({ label: 'Keep for active projects',
+      detail: expect.stringContaining('1 recently changed project lists Gradle 8.11.1.') })
+    const view = (filter: string) => visibleCacheGroups(reviews, filter, '', new Set([unmatched.path]))[0]
+    expect(view('all')).toMatchObject({ amount: 2500600, linkedKB: 2500200 })
+    expect(view('linked').items.map(i => i.entry)).toEqual([fresh, old])
+    expect(view('olderLinked').items.map(i => i.entry)).toEqual([old])
+    expect(view('older')).toMatchObject({ amount: 600, linkedKB: 200 })
+    expect(view('uncertain')).toMatchObject({ amount: 200, linkedKB: 0 })
+    expect(view('selected')).toMatchObject({ amount: 200, linkedKB: 0 })
+    expect(view('first').items[0].advice.label).toBe('Check first')
+    expect(view('uncertain').items[0].advice.label).toBe('Check first')
+    const short = reviewCaches(groups, 14, now)
+    expect(visibleCacheGroups(short, 'linked', '', new Set())).toEqual([])
+    expect(short[0].items[0].advice.label).toBe('Check first')
+    expect(g.items[0].active).toHaveLength(1)
+  })
+
+  it('explains possible links without claiming a version match or a running build', () => {
+    const { add, build } = fixture()
+    add(home + '/.gradle/caches/modules-2', true, 1)
+    const [group] = reviewCaches(build().groups, 30, now)
+    const [item] = group.items
+    expect(item.advice.label).toBe('Keep for active projects')
+    expect(item.advice.detail).toContain('project may need these files')
+    expect(item.advice.detail).not.toContain('lists')
+    expect(item.advice.detail).toContain('offline')
+    expect(group.suggestedKB).toBe(0)
+  })
+
   it('partitions older caches without inflating cleanup totals or dropping a reference when the window changes', () => {
     const { download, build } = fixture()
     const used = download('8.11.1'), candidate = download('9.8.1'), partial = download('8.14.3', false)
     const { groups } = build()
     const [g] = reviewCaches(groups, 30, now)
-    expect(g).toMatchObject({ olderSharedKB: 600, keepSharedKB: 200, reviewFirstKB: 200, suggestedKB: 0 })
-    expect(g.keepShared[0].entry.path).toBe(used.path)
+    expect(g).toMatchObject({ olderSharedKB: 600, olderLinkedKB: 200, reviewFirstKB: 200, suggestedKB: 0 })
+    expect(g.olderLinked[0].entry.path).toBe(used.path)
     expect(g.reviewFirst[0].entry.path).toBe(candidate.path)
     expect(g.items.find(i => i.entry === partial)?.evidence?.kind).toBe('unknown')
     const [short] = reviewCaches(groups, 14, now)
-    expect(short.keepSharedKB).toBe(0)
+    expect(short.olderLinkedKB).toBe(0)
     expect(short.items.find(i => i.entry === used)?.evidence?.kind).toBe('pinned')
     expect(short.reviewFirstKB).toBe(200)
     expect(reviewCaches(groups, 180, now)[0].reviewFirstKB).toBe(0)
@@ -150,7 +190,7 @@ describe('shared cache decisions', () => {
     ]
     const groups = () => reviewCaches(build().groups, 30, now)
     expect(groups().map(g => g.generatedKB)).toEqual([200, 200])
-    expect(groups().every(g => !g.suggestedKB && !g.reviewFirstKB && !g.keepSharedKB)).toBe(true)
+    expect(groups().every(g => !g.suggestedKB && !g.reviewFirstKB && !g.olderLinkedKB)).toBe(true)
     expect(reviewCaches(build().groups, 180, now).every(g => !g.generatedKB)).toBe(true)
     expect(build().survey.forItem('PyInstaller', py).reason).toContain('Polars')
     data.incomplete = true
@@ -158,7 +198,7 @@ describe('shared cache decisions', () => {
     data.incomplete = false
     data.references.push({ path: repo + '/project.spec', tool: 'pyinstaller' })
     data.references[0].version = '8.14.3'
-    expect(groups().every(g => g.keepSharedKB === 200 && !g.generatedKB)).toBe(true)
+    expect(groups().every(g => g.olderLinkedKB === 200 && !g.generatedKB)).toBe(true)
     data.references.pop()
     data.references.push({ path: repo + '/requirements.txt', tool: 'python', libraries: ['Polars', 'XGBoost'] })
     expect(build().survey.forItem('PyInstaller', py).kind).toBe('related')

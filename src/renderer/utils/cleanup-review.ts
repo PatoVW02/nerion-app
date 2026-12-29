@@ -2,11 +2,10 @@ import type { DownloadFinding } from '../../shared/downloads'
 import type { CleanupPreview, CleanupPreviewItem } from '../../shared/contracts'
 import { storageGuide } from '../../shared/storage-guide'
 import type { AppLeftover, DiskEntry, SuspiciousFinding } from '../types'
-import type { CacheGroup } from './cache-groups'
+import type { CacheReview } from './cache-groups'
 import type { ProjectReview } from './project-dependencies'
 import { normalizeUiPath, pathBasename, pathParent } from './path'
 import { selectedParent } from './deletion-selection'
-import { activeMatches } from './shared-cache-review'
 
 export type Source = 'smart' | 'files' | 'background' | 'overview'
 export type ReviewHint = { displayName?: string; title: string; why: string; detail?: string; caution?: boolean }
@@ -63,7 +62,7 @@ export function downloadHint(file: DownloadFinding): ReviewHint {
 }
 
 export function smartReview(entries: DiskEntry[], automatic: ReadonlySet<string>, home: string | null,
-  projects: ProjectReview[], caches: CacheGroup[], days: number, leftovers: AppLeftover[],
+  projects: ProjectReview[], caches: CacheReview[], leftovers: AppLeftover[],
   findings: SuspiciousFinding[], downloads: DownloadFinding[] = []): ReviewRequest {
   const hints = new Map<string, ReviewHint>()
   for (const entry of entries) {
@@ -92,15 +91,14 @@ export function smartReview(entries: DiskEntry[], automatic: ReadonlySet<string>
   }
   for (const group of caches) for (const item of group.items) {
     if (!hints.has(item.entry.path)) continue
-    const active = item.evidence && activeMatches(item.evidence, days, Date.now()).length > 0
+    const { advice } = item
     hints.set(item.entry.path, {
       title: group.name + ' · cache',
-      why: active ? 'You selected a cache linked to an active project.'
-        : item.evidence?.kind === 'generated' ? 'You selected generated files the tool can rebuild.'
-        : item.guide.kind === 'download' ? 'You selected a cache that may need downloading again.'
-        : 'You selected this in Build & app caches.',
-      detail: item.evidence?.reason ?? item.guide.impact,
-      caution: active || item.guide.kind !== 'build',
+      why: advice.tone === 'keep' ? 'You selected this cache. Nerion recommends keeping it.'
+        : advice.tone === 'check' ? 'You selected this cache. Check it before removing it.'
+        : 'You selected a suggested cache.',
+      detail: advice.detail,
+      caution: advice.tone !== 'suggested' || item.guide.kind !== 'build',
     })
   }
   for (const group of leftovers) for (const file of group.artifacts) {

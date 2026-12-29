@@ -97,7 +97,10 @@ describe('build and app cache review', () => {
     expect(request.apps).toEqual(['Google Chrome'])
     expect(reviews).toHaveLength(1)
     expect(reviews[0]).toMatchObject({ ageDays: 65, status: 'recent', suggestedKB: 0 })
-    expect(results(activity, 60).reviews[0].suggestedKB).toBe(20)
+    expect(reviews[0].items.every(i => i.advice.label === 'Keep for now')).toBe(true)
+    const [older] = results(activity, 60).reviews
+    expect(older.suggestedKB).toBe(20)
+    expect(older.items.every(i => i.advice.label === 'Suggested')).toBe(true)
     activity.apps['Google Chrome'].lastUsed = ago(4)
     expect(results(activity, 60).reviews[0]).toMatchObject({ ageDays: 4, suggestedKB: 0 })
   })
@@ -108,6 +111,8 @@ describe('build and app cache review', () => {
       results({ apps: { 'Visual Studio Code': { running, lastUsed } }, workspaces: [] }).reviews[0]
     expect(results(null).reviews[0].availableKB).toBe(0)
     expect(review(true, ago(120))).toMatchObject({ status: 'running', availableKB: 0, suggestedKB: 0 })
+    expect(review(true, ago(120)).items[0].advice).toMatchObject({ label: 'Keep', detail: expect.stringContaining('Quit') })
+    expect(review(false, null).items[0].advice.label).toBe('Check first')
     expect(review(false, null).status).toBe('unknown')
     expect(review(false, now + 1).suggestedKB).toBe(0)
     expect(review(null, ago(120)).suggestedKB).toBe(0)

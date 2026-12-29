@@ -6,7 +6,6 @@ export type Inspection = {
   toggle?: () => void
   detail?: string
   category?: string
-  cacheDays?: number
 }
 
 export function dockLayout(viewport: number, both: boolean, single: number, double: number, portion: number) {

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
-import { activeMatches, type CacheEvidence } from '../utils/shared-cache-review'
-import type { CacheReview } from '../utils/cache-groups'
+import type { CacheEvidence } from '../utils/shared-cache-review'
+import type { CacheReview, ReviewedCacheItem } from '../utils/cache-groups'
 import { formatSize } from '../utils/format'
 import { displayPath, PathText, plural, titleFor } from './CleanupGroupControls'
 
@@ -10,7 +10,7 @@ export function SharedSummary({ reviews, older, show, filter }: {
 }) {
   const survey = reviews.find(g => g.survey)?.survey
   if (!survey || !older) return null
-  const keep = reviews.reduce((s, g) => s + g.keepSharedKB, 0)
+  const keep = reviews.reduce((s, g) => s + g.olderLinkedKB, 0)
   const first = reviews.reduce((s, g) => s + g.reviewFirstKB, 0)
   const generated = reviews.reduce((s, g) => s + g.generatedKB, 0)
   if (survey.coverage === 'pending') return <p>Checking which projects use these files…</p>
@@ -23,7 +23,7 @@ export function SharedSummary({ reviews, older, show, filter }: {
   return <div className="shared-options">
     {row('first', 'No version match', first)}
     {row('generated', 'Generated files', generated)}
-    {row('linked', 'Keep for active projects', keep)}
+    {row('olderLinked', 'Keep for active projects', keep)}
     {row('uncertain', 'Check manually', older - keep - first - generated)}
     <p className="mt-1">{survey.coverage === 'missing'
       ? 'Include Development projects in Quick Scan, or scan the project folder and its caches together.'
@@ -36,7 +36,8 @@ const projectDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 // A shared cache can match hundreds of projects. Only build the list when
 // requested, then show every match directly in the panel's own scroll area.
-export function CacheDetails({ evidence, days }: { evidence: CacheEvidence; days: number }) {
+type Details = { evidence: CacheEvidence; active: ReviewedCacheItem['active'] }
+export function CacheDetails({ evidence, active }: Details) {
   const [open, setOpen] = useState(false)
   if (!evidence.matches.length) return <details className="group-evidence">
     <summary>Cache details</summary>
@@ -48,13 +49,13 @@ export function CacheDetails({ evidence, days }: { evidence: CacheEvidence; days
       <ChevronRight size={14} aria-hidden />Related projects
       <span>{evidence.matches.length.toLocaleString()}</span>
     </button>
-    {open && <ProjectList evidence={evidence} days={days} />}
+    {open && <ProjectList evidence={evidence} active={active} />}
   </div>
 }
 
-function ProjectList({ evidence, days }: { evidence: CacheEvidence; days: number }) {
+function ProjectList({ evidence, active: matches }: Details) {
   const now = Date.now()
-  const active = new Set(activeMatches(evidence, days, now))
+  const active = new Set(matches)
   return <>
     <p>{evidence.source && <>{evidence.source} · </>}{evidence.reason}</p>
     <ul>

@@ -1,9 +1,10 @@
 import React, { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { CacheGroup, CacheItem } from '../utils/cache-groups'
+import { reviewCaches, visibleCacheGroups, type CacheGroup, type CacheItem } from '../utils/cache-groups'
 import { reviewProjects } from '../utils/project-dependencies'
-import { BuildCacheGroups } from './BuildCacheGroups'
+import { smartReview } from '../utils/cleanup-review'
+import { BuildCacheGroups, CacheRow } from './BuildCacheGroups'
 import { DeveloperProjects } from './DeveloperProjects'
 import { Downloads } from './Downloads'
 import { InfoPanel } from './InfoPanel'
@@ -15,12 +16,16 @@ const entry = { path: homeDir + '/.gradle/caches/9.4.1/transforms', name: 'trans
 const cache: CacheItem = {
   entry, guide: { kind: 'build', title: 'Gradle build cache', impact: 'Builds may take longer.' },
   evidence: {
-    kind: 'pinned', reason: 'A project uses this Gradle version.',
+    kind: 'pinned', versionName: 'Gradle 9.4.1', reason: 'A project uses this Gradle version.',
     matches: ['North', 'South', 'East'].map(name => {
       const root = homeDir + '/Development/' + name
       return { file: root + '/gradle.properties', owner: { id: root, root, name, marker: 'Git', changed: Date.now() / 1000 - 60 } }
     }),
   },
+}
+function gradle(item: CacheItem, days = 90, now = Date.now()) {
+  return reviewCaches([{ id: 'gradle', type: 'tool', name: 'Gradle', items: [item],
+    availableKB: item.blocked ? 0 : item.entry.sizeKB, sizeKB: item.entry.sizeKB, cacheDate: item.changed ?? null }], days, now)
 }
 const actions = { selected: new Set<string>(), disabled: false, onToggle: noop, onReveal: noop, onInfo: noop }
 const info = {
@@ -45,13 +50,50 @@ describe('Smart Clean and Info', () => {
       id: g.id, root: homeDir + '/' + g.name, name: g.name, marker: 'Git', items: [], changed: null, sizeKB: g.sizeKB,
     })), 90)
     for (const html of [
-      renderToStaticMarkup(createElement(BuildCacheGroups, { ...actions, groups, days: 90, setDays: noop })),
+      renderToStaticMarkup(createElement(BuildCacheGroups, { ...actions, groups: reviewCaches(groups, 90), days: 90, setDays: noop })),
       renderToStaticMarkup(createElement(DeveloperProjects, { ...actions, projects, days: 90, onDays: noop, onCaches: noop })),
     ]) {
       expect(html.match(/class="group-heading"/g)).toHaveLength(23)
       expect(html.indexOf('Tool 0')).toBeLessThan(html.indexOf('Tool 22'))
       expect(html).not.toMatch(/Show \d+ more/)
     }
+  })
+
+  it('shows the same advice for a fresh Gradle cache in Smart Clean, paired Info, standalone Info and Review', () => {
+    const now = Date.now()
+    const recent = { ...cache, changed: Math.floor(now / 1000) - 86400 }
+    const groups = gradle(recent, 90, now)
+    const [row] = visibleCacheGroups(groups, 'all', '', actions.selected)
+    const [item] = row.items
+    const smart = renderToStaticMarkup(createElement(CacheRow, { ...actions, row, open: true, toggle: noop }))
+    expect(smart).toContain('data-tone="keep"')
+    expect(smart).toContain('>Keep for active projects</span>')
+    expect(smart).not.toContain('checked=""')
+    for (const paired of [false, true]) {
+      const panel = renderToStaticMarkup(createElement(InfoPanel, { ...info, paired, cache: item }))
+      for (const html of [smart, panel]) {
+        expect(html).toContain('Keep for active projects')
+        expect(html).toContain('3 recently changed projects list Gradle 9.4.1.')
+        expect(html).toContain('Rebuilding this cache may slow down your next build.')
+        expect(html).not.toMatch(/Can be rebuilt|Suggested/)
+      }
+    }
+    const request = smartReview([entry], new Set(), homeDir, [], groups, [], [])
+    expect(request.hints?.get(entry.path)).toMatchObject({
+      why: expect.stringContaining('recommends keeping'), detail: item.advice.detail, caution: true,
+    })
+  })
+
+  it('keeps a shorter activity window in standalone Info and avoids treating old links as safe', () => {
+    const now = Date.now() + 20 * 86400000
+    const [row] = visibleCacheGroups(gradle(cache, 14, now), 'all', '', actions.selected)
+    const smart = renderToStaticMarkup(createElement(CacheRow, { ...actions, row, open: true, toggle: noop }))
+    const standalone = renderToStaticMarkup(createElement(InfoPanel, { ...info, cache: row.items[0] }))
+    for (const html of [smart, standalone]) {
+      expect(html).toContain('Check first')
+      expect(html).not.toMatch(/Keep for active projects|Suggested|Can be rebuilt/)
+    }
+    expect(standalone).toContain('A project lists Gradle 9.4.1.')
   })
 
   it('lists every matching download and preserves the only checked item', () => {
@@ -71,7 +113,7 @@ describe('Smart Clean and Info', () => {
   })
 
   it('puts the path and file details before advice and offers projects directly', () => {
-    const html = renderToStaticMarkup(createElement(InfoPanel, { ...info, cache })).replaceAll('<wbr/>', '')
+    const html = renderToStaticMarkup(createElement(InfoPanel, { ...info, cache: gradle(cache)[0].items[0] })).replaceAll('<wbr/>', '')
     expect(html).toContain(entry.path)
     expect(html).toContain('Reading file details')
     expect(html.indexOf('transforms')).toBeLessThan(html.indexOf('>Location<'))
@@ -86,7 +128,7 @@ describe('Smart Clean and Info', () => {
   it('keeps protection, partial scans, links and blocked cache warnings visible without AI', () => {
     const html = renderToStaticMarkup(createElement(InfoPanel, {
       ...info, scanComplete: false, entry: { ...entry, hardlinkDuplicate: true },
-      cache: { ...cache, blocked: 'Build running.', evidence: undefined },
+      cache: gradle({ ...cache, blocked: 'Build running.' })[0].items[0],
     }))
     expect(html).toContain('Build running.')
     expect(html).toContain('Scan incomplete')
@@ -102,7 +144,7 @@ describe('Smart Clean and Info', () => {
 
   it('distinguishes missing matches from linked projects and keeps cautions visible', () => {
     const html = renderToStaticMarkup(createElement(InfoPanel, {
-      ...info, caution: 'database', cache: { ...cache, evidence: { kind: 'unknown', reason: 'No match found.', matches: [] } },
+      ...info, caution: 'database', cache: gradle({ ...cache, evidence: { kind: 'unknown', reason: 'No match found.', matches: [] } })[0].items[0],
     }))
     expect(html).not.toContain('Related projects')
     expect(html).toContain('No match found.')

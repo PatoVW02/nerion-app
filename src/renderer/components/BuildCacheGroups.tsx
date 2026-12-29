@@ -1,15 +1,14 @@
 import { useMemo, useState } from 'react'
 import { ChevronRight, FolderOpen, Info } from 'lucide-react'
-import { cautions, storageLabels } from '../../shared/storage-guide'
 import type { DiskEntry } from '../types'
-import { reviewCaches, visibleCacheGroups, type CacheGroup, type CacheReview } from '../utils/cache-groups'
+import { visibleCacheGroups, type CacheReview } from '../utils/cache-groups'
 import { formatSize } from '../utils/format'
 import { CacheDetails, SharedSummary } from './SharedCacheEvidence'
 import { displayPath, GroupHeading, GroupTools, link, plural, titleFor } from './CleanupGroupControls'
 
 interface Props {
   inspectedPath?: string
-  groups: CacheGroup[]
+  groups: CacheReview[]
   days: number
   setDays: (value: number) => void
   selected: ReadonlySet<string>
@@ -19,7 +18,6 @@ interface Props {
   onReveal: (path: string) => void
 }
 
-const labels = { project: 'Project', app: 'App', tool: 'Shared tool', other: 'Unknown' }
 const date = (time: number) => new Date(time * 1000).toLocaleDateString(undefined, {
   day: 'numeric', month: 'short', year: 'numeric',
 })
@@ -27,7 +25,7 @@ const date = (time: number) => new Date(time * 1000).toLocaleDateString(undefine
 function explanation(g: CacheReview) {
   if (g.running) return 'Running now. Quit the app before clearing its cache.'
   if (g.status === 'keep') return g.problem ?? 'You can’t select these caches right now. See why below.'
-  if (g.status === 'shared') return 'Several projects may use these files. Let builds finish and keep anything you need offline.'
+  if (g.status === 'shared') return 'Keep caches linked to recently changed projects. Check the others for running builds and offline use.'
   if (g.status === 'unknown') return g.problem ?? 'Nerion couldn’t tell when you last used these files. Check them first.'
   if (g.status === 'recent') return 'Recent activity. Keep these caches for now.'
   return g.type === 'app' ? 'This app and its caches show no recent use. Choose only files the app can make again.'
@@ -36,30 +34,26 @@ function explanation(g: CacheReview) {
 
 type VisibleGroup = ReturnType<typeof visibleCacheGroups>[number]
 
-function CacheRow({ row, filter, open, toggle, ...props }: Props & {
-  row: VisibleGroup; filter: string; open: boolean; toggle: () => void
+export function CacheRow({ row, open, toggle, ...props }: Omit<Props, 'groups' | 'days' | 'setDays'> & {
+  row: VisibleGroup; open: boolean; toggle: () => void
 }) {
-  const { group: g, items, amount } = row
+  const { group: g, items, amount, linkedKB } = row
   const selected = items.filter(i => !i.blocked && props.selected.has(i.entry.path)).length
   const subset = items.length < g.items.length
   const single = items.length === 1 ? items[0] : undefined
-  const canCheck = g.generatedKB + g.reviewFirstKB
-  const keep = g.running || g.status === 'keep' || g.status === 'recent' || filter === 'linked'
-  const activity = g.ageDays === null ? labels[g.type]
-    : g.ageDays ? plural(g.ageDays, 'day') + ' ago' : 'today'
-  const note = g.running ? 'Keep · app running' : filter === 'linked' ? 'Keep · active projects'
+  const allLinked = items.every(i => i.active.length > 0)
+  const keep = g.running || g.status === 'keep' || g.status === 'recent' || linkedKB > 0
+  const activity = g.ageDays ? plural(g.ageDays, 'day') + ' ago' : 'today'
+  const note = g.running ? 'Keep · app running' : allLinked ? 'Keep for active projects'
     : g.status === 'keep' ? 'Keep · can’t check' : g.status === 'recent' ? 'Keep · active ' + activity
     : g.suggestedKB ? 'Suggested · inactive for ' + plural(g.ageDays ?? 0, 'day')
-    : filter === 'uncertain' ? 'Check manually' : filter === 'generated' ? 'Generated files · review'
-    : canCheck && canCheck === g.sizeKB ? g.generatedKB ? 'Review · can be rebuilt' : 'Review · no version match'
-    : canCheck ? 'Review · ' + formatSize(canCheck) + ' to check'
-    : g.keepSharedKB === g.sizeKB && g.sizeKB > 0 ? 'Keep for active projects'
-    : g.keepSharedKB ? 'Keep · ' + formatSize(g.keepSharedKB) + ' linked to projects'
+    : g.survey?.coverage === 'pending' ? 'Checking projects…'
+    : linkedKB ? 'Keep ' + formatSize(linkedKB) + ' for active projects'
     : g.type === 'tool' ? 'Shared · check first' : 'Check first · last use unknown'
 
   return <div className="group-block">
     <GroupHeading title={g.type === 'project' ? titleFor(g) : g.name} tip={g.root} amount={amount}
-      note={note} tone={keep ? 'keep' : g.suggestedKB ? 'suggested' : 'plain'} open={open}
+      note={note} tone={keep ? 'keep' : g.suggestedKB ? 'suggested' : 'check'} open={open}
       toggle={toggle} selected={selected} />
     {open && <div className="group-inside">
       <details className="group-evidence">
@@ -72,7 +66,7 @@ function CacheRow({ row, filter, open, toggle, ...props }: Props & {
         {single && <p>{displayPath(single.entry.path)}</p>}
       </details>
       {items.map(item => {
-        const { entry, guide, caution, blocked, changed } = item
+        const { entry, guide, advice, blocked, changed } = item
         return <div key={entry.path} data-inspected={props.inspectedPath === entry.path} className="cache-item border-t border-white/[0.06] py-2">
           <div className="flex items-start gap-2">
             <input type="checkbox" aria-label={'Select ' + entry.path} disabled={props.disabled || !!blocked}
@@ -85,16 +79,14 @@ function CacheRow({ row, filter, open, toggle, ...props }: Props & {
                 {!single && <span className="ml-auto shrink-0 tabular-nums text-zinc-300">{formatSize(entry.sizeKB)}</span>}
               </span>
               {!single && <span className="group-path" title={entry.path}>{displayPath(entry.path)}</span>}
-              <span className={blocked ? 'text-amber-300' : 'text-blue-300'}>
-                {caution ? 'Keep · contains ' + cautions[caution] : blocked ?? (g.keepShared.includes(item)
-                  ? 'Keep for active projects' : storageLabels[guide.kind])}
-              </span>
-              {!single && !!changed && changed > 0 && !blocked && <span> · {date(changed)}</span>}
+              <span className="cache-advice" data-tone={advice.tone} title={advice.detail}>{advice.label}</span>
+              {blocked && <span> · {advice.detail}</span>}
+              {!single && !!changed && changed > 0 && !blocked && <span title="Cache changed"> · {date(changed)}</span>}
             </button>
             <button onClick={() => props.onReveal(entry.path)} className="mt-0.5 hover:text-zinc-100"
               aria-label={'Show in folder ' + entry.path} title="Show in folder"><FolderOpen size={14} /></button>
           </div>
-          {item.evidence && <CacheDetails evidence={item.evidence} days={g.days} />}
+          {item.evidence && <CacheDetails evidence={item.evidence} active={item.active} />}
         </div>
       })}
     </div>}
@@ -106,13 +98,13 @@ export function BuildCacheGroups(props: Props) {
   const [opened, setOpened] = useState<string>()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
-  const reviews = useMemo(() => reviewCaches(props.groups, days), [props.groups, days])
+  const reviews = props.groups
   const suggested = reviews.filter(g => g.suggestedKB > 0)
   const total = suggested.reduce((sum, g) => sum + g.suggestedKB, 0)
   const older = reviews.reduce((sum, g) => sum + g.olderSharedKB, 0)
   const term = query.trim().toLowerCase()
   const show = (value: string) => { setFilter(value); setOpened(undefined) }
-  const grouped = ['older', 'linked', 'first', 'generated', 'uncertain'].includes(filter)
+  const grouped = ['older', 'linked', 'olderLinked', 'first', 'generated', 'uncertain'].includes(filter)
   const filtered = useMemo(() => visibleCacheGroups(reviews, filter, term, props.selected),
     [reviews, filter, term, props.selected])
   const shorter = !total && [30, 14].find(d => d < days && reviews.some(g =>
@@ -125,11 +117,12 @@ export function BuildCacheGroups(props: Props) {
   const label = total ? 'Suggested caches' : generated ? 'Review generated files'
     : unmatched ? 'Review unmatched versions' : 'Check older shared caches'
   return <div className="group-browser">
-    <GroupTools visible={new Set(['all', 'selected', ...reviews.flatMap(g => [g.status, g.type])])} name="caches" days={days} onDays={setDays}
+    <GroupTools visible={new Set(['all', 'selected', ...reviews.flatMap(g => [g.status, g.type]),
+      ...(reviews.some(g => g.items.some(i => i.active.length)) ? ['linked'] : [])])} name="caches" days={days} onDays={setDays}
       filter={filter} show={show} query={query} setQuery={setQuery}
       options={{ all: 'All', idle: 'Suggested', selected: 'Selected', project: 'Projects', app: 'Apps', tool: 'Shared tools',
-        recent: 'Recent', running: 'Running', unknown: 'Unknown', keep: 'Keep', older: 'Older shared',
-        first: 'No version match', generated: 'Generated files', linked: 'Active projects', uncertain: 'Check first' }}>
+        recent: 'Recent', running: 'Running', unknown: 'Unknown', keep: 'Unavailable', older: 'Older shared',
+        first: 'No version match', generated: 'Generated files', linked: 'Active projects', olderLinked: 'Older · active projects', uncertain: 'Check first' }}>
       {choose => <><p>Suggestions depend on when you used apps or changed projects.</p>
       {shorter && <button className={link} onClick={() => { setDays(shorter); choose('idle'); setQuery('') }}>
         Check suggestions at {shorter}+ days
@@ -148,7 +141,7 @@ export function BuildCacheGroups(props: Props) {
         </button>
       : <p className="group-status">No suggestions at {days}+ days</p>)}
     {!filtered.length && <p className="group-status">No matching caches.</p>}
-    {filtered.map(row => <CacheRow key={row.group.id} row={row} filter={filter} {...props}
+    {filtered.map(row => <CacheRow key={row.group.id} row={row} {...props}
       open={opened === row.group.id || (!opened && grouped && filtered.length === 1)}
       toggle={() => setOpened(opened === row.group.id || (!opened && grouped && filtered.length === 1) ? 'closed' : row.group.id)} />)}
   </div>

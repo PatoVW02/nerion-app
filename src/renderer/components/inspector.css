@@ -169,8 +169,9 @@
 .group-heading strong, .group-path { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .group-heading strong { font-size: 13px; font-weight: 540; color: #f2f2f5; }
 .group-heading small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; }
-.group-heading small[data-tone=check] { color: #f2c883; }
-.group-heading small[data-tone=suggested] { color: #8bdcc8; }
+.group-heading small[data-tone=check], .cache-advice[data-tone=check] { color: #f2c883; }
+.group-heading small[data-tone=keep], .cache-advice[data-tone=keep], .local-guidance h3 span[data-kind=keep] { color: var(--accent); }
+.group-heading small[data-tone=suggested], .cache-advice[data-tone=suggested], .local-guidance h3 span[data-kind=suggested] { color: #8bdcc8; }
 .group-heading small span, .group-evidence summary { color: var(--accent); }
 .group-inside { padding: 0 2px 8px 22px; }
 .group-path { margin-bottom: 3px; color: var(--muted); direction: rtl; text-align: left; unicode-bidi: plaintext; }

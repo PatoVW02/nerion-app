@@ -11,6 +11,7 @@ interface Match {
 export interface CacheEvidence {
   kind: 'pinned' | 'related' | 'unmatched' | 'generated' | 'unknown'
   source?: string
+  versionName?: string
   fragment?: boolean
   blocked?: string
   reason: string
@@ -73,7 +74,9 @@ export function sharedReview(index: Index, home: string | null, survey: CacheRef
     const list = refs(tool)
     const pinned = list.filter(r => r.version === version)
     if (pinned.length) return {
-      kind: 'pinned', reason: name + ' ' + version + ' is listed in a project. Keep it if you work offline.',
+      kind: 'pinned', versionName: name + ' ' + version,
+      reason: 'Project files list ' + name + ' ' + version + '. ' + (downloadable
+        ? 'Keep a copy if you work offline.' : 'Rebuilding this cache may slow down your next build.'),
       matches: owners(pinned),
     }
     if (!downloadable) return related(refs('android'), 'Other Gradle builds may still use these generated files.')
@@ -175,7 +178,7 @@ export function sharedReview(index: Index, home: string | null, survey: CacheRef
       const version = /^electron-v(\d+\.\d+\.\d+)-darwin-/.exec(entry.name)?.[1]
       const matches = refs('electron').filter(r => version && r.version === version)
       if (matches.length) return {
-        kind: 'pinned', reason: 'A project requests Electron ' + version + '. Keep this download for offline builds.',
+        kind: 'pinned', versionName: 'Electron ' + version, reason: 'A project requests Electron ' + version + '. Keep this download for offline builds.',
         matches: owners(matches),
       }
       return related(refs('electron').filter(r => !r.version), 'Projects using Electron may need this version.')

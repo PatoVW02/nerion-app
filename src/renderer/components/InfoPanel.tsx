@@ -6,7 +6,7 @@ import { PathText } from './CleanupGroupControls'
 import { AnalysisSection, LocalGuidance } from './ItemGuidance'
 import type { DiskEntry, ItemStats } from '../types'
 import type { Inspection } from '../utils/inspector'
-import type { CacheItem } from '../utils/cache-groups'
+import type { ReviewedCacheItem } from '../utils/cache-groups'
 import { formatSize } from '../utils/format'
 import type { Protection } from '../../shared/protection'
 
@@ -17,7 +17,7 @@ interface InfoPanelProps {
   scanComplete: boolean
   settingsOpen: boolean
   caution?: Caution
-  cache?: CacheItem
+  cache?: ReviewedCacheItem
   dependencyDetail?: string
   inspection?: Inspection
   paired: boolean
@@ -128,7 +128,7 @@ export function InfoPanel({ entry, protection, homeDir, scanComplete, settingsOp
         <h3><LockKeyhole size={15} />{protection.title}</h3>
         <p>{protection.reason}</p>
       </section> : <LocalGuidance entry={entry} homeDir={homeDir} scanComplete={scanComplete}
-        caution={caution} cache={cache} cacheDays={inspection?.cacheDays} detail={inspection?.detail ?? dependencyDetail} />}
+        caution={caution} cache={cache} detail={inspection?.detail ?? dependencyDetail} />}
       {isPremium && !settingsOpen && <AnalysisSection key={entry.path} entry={entry} scanComplete={scanComplete} caution={caution} />}
       {!isPremium && <button type="button" className="ai-summary" onClick={onUpgrade}>
         <LockKeyhole size={15} />Unlock AI analysis <ChevronRight size={15} />
@@ -136,7 +136,7 @@ export function InfoPanel({ entry, protection, homeDir, scanComplete, settingsOp
     </div>
     <footer className="inspector-foot">
       {blocked ? <div className="locked-action" role="status"><LockKeyhole size={14} />{blocked}</div> :
-        <button type="button" className={'panel-action ' + (selected ? 'secondary' : paired ? 'paired-action' : 'primary')}
+        <button type="button" className={'panel-action ' + (selected || cache?.advice.tone === 'keep' ? 'secondary' : paired ? 'paired-action' : 'primary')}
           onClick={() => paired ? inspection?.toggle?.() : onToggleSelect(entry)}>
           {selected ? <Minus size={16} /> : <Plus size={16} />}
           {selected ? 'Remove from ' : 'Add to '}{target}

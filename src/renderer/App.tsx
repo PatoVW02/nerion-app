@@ -21,7 +21,8 @@ import { useNavigation } from './hooks/useNavigation'
 import { useTreeScanner } from './hooks/useTreeScanner'
 import { isDevDependency } from './utils/cleanable'
 import { useCacheGroups } from './hooks/useCacheGroups'
-import { createProjectIndex, groupDependencies } from './utils/project-dependencies'
+import { reviewCaches } from './utils/cache-groups'
+import { createProjectIndex, DEFAULT_IDLE_DAYS, groupDependencies } from './utils/project-dependencies'
 import { scanProtection } from '../shared/protection'
 import { DiskEntry, PlatformInfo, type DeleteBatchResult } from './types'
 import { SettingsPanel } from './components/SettingsPanel'
@@ -199,6 +200,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
 
   // Smart Clean session state — reset on every new scan
   const prevScanning = useRef(false)
+  const [cacheDays, setCacheDays] = useState(DEFAULT_IDLE_DAYS)
   const [cleanDraft, setCleanDraft] = useState<CleanDraft | null>(null)
 
   const [activePanel, setActivePanel] = useState<PanelName>('clean')
@@ -289,7 +291,12 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
   const inspectingCache = !!infoPanelEntry && cacheEntries.some(item => item.entry.path === infoPanelEntry.path)
   const checkingCaches = showCaches && !options && view === 'overview' && !scanning
   const cacheGroups = useCacheGroups(cacheEntries, projectIndex, homeDir, smartCleanOpen || inspectingCache || checkingCaches, cacheRefresh)
-  const cacheInfo = inspectingCache ? cacheGroups.flatMap(group => group.items)
+  // Share the exact same activity window and decisions with Info, even if
+  // Smart Clean closes. Avoid checking project links during a normal scan.
+  const showCacheAdvice = smartCleanOpen || inspectingCache
+  const cacheReviews = useMemo(() => showCacheAdvice ? reviewCaches(cacheGroups, cacheDays) : [],
+    [cacheGroups, cacheDays, showCacheAdvice])
+  const cacheInfo = inspectingCache ? cacheReviews.flatMap(group => group.items)
     .find(item => item.entry.path === infoPanelEntry?.path) : undefined
   const { systemEntries, devEntries, projectGroups } = useMemo(() => {
     const systemEntries: DiskEntry[] = []
@@ -366,6 +373,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
     setInspection(null)
     setSmartCleanOpen(false)
     setCleanDraft(null)
+    setCacheDays(DEFAULT_IDLE_DAYS)
   }
 
   const rescan = () => {
@@ -651,7 +659,9 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
           clean={smartCleanOpen && (
             <SmartCleanPanel
               allCleanable={allCleanable}
-              cacheGroups={cacheGroups}
+              cacheGroups={cacheReviews}
+              cacheDays={cacheDays}
+              setCacheDays={setCacheDays}
               overlapsReview={overlapsReview}
               fullTree={tree}
               systemEntries={systemEntries}

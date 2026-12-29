@@ -3,7 +3,7 @@ import type { CacheActivity, CacheActivityRequest, CacheApp } from '../../shared
 import type { StorageSuggestion } from '../../shared/cleanup-candidates'
 import { activeMatches, type SharedReview, type CacheEvidence } from './shared-cache-review'
 import { matchesPrebuilt, prebuiltPod } from '../../shared/cache-rules'
-import { isCacheGuide } from '../../shared/storage-guide'
+import { cautions, isCacheGuide } from '../../shared/storage-guide'
 import { normalizeUiPath } from './path'
 import type { createProjectIndex } from './project-dependencies'
 
@@ -28,19 +28,28 @@ export interface CacheGroup extends Owner {
   cacheDate: number | null
   survey?: Pick<SharedReview, 'checked' | 'coverage'>
 }
+type CacheAdvice = {
+  tone: 'keep' | 'check' | 'suggested'
+  label: string
+  detail: string
+}
+export type ReviewedCacheItem = CacheItem & {
+  advice: CacheAdvice
+  active: ReturnType<typeof activeMatches>
+}
 export interface CacheReview extends CacheGroup {
+  items: ReviewedCacheItem[]
   status: 'idle' | 'running' | 'recent' | 'unknown' | 'shared' | 'keep'
   ageDays: number | null
   suggestedKB: number
-  olderShared: CacheItem[]
+  olderShared: ReviewedCacheItem[]
   olderSharedKB: number
-  keepShared: CacheItem[]
-  keepSharedKB: number
-  reviewFirst: CacheItem[]
+  olderLinked: ReviewedCacheItem[]
+  olderLinkedKB: number
+  reviewFirst: ReviewedCacheItem[]
   reviewFirstKB: number
-  generated: CacheItem[]
+  generated: ReviewedCacheItem[]
   generatedKB: number
-  days: number
 }
 
 const shared: [RegExp, string][] = [
@@ -167,6 +176,40 @@ export function groupCaches(
   return [...groups.values()]
 }
 
+// A cache can be replaceable and still worth keeping. Give the recommendation
+// first, then explain the cost of removing it without changing eligibility.
+function cacheAdvice(item: CacheItem, group: CacheGroup, status: CacheReview['status'], count: number, days: number): CacheAdvice {
+  const { blocked, caution, evidence, guide } = item
+  if (caution) return { tone: 'keep', label: 'Keep', detail: 'Contains ' + cautions[caution] + '. Smart Clean skips this folder.' }
+  if (blocked) return { tone: 'keep', label: 'Keep', detail: blocked }
+  const impact = evidence?.fragment ? 'This Gradle download didn’t finish. You may need to start it again.'
+    : guide.kind === 'build' ? 'Rebuilding this cache may slow down your next build.'
+    : guide.kind === 'download' ? 'Keep a copy for offline use. Downloading again may require signing in.'
+    : guide.impact
+  if (count) {
+    const projects = count === 1 ? '1 recently changed project' : count.toLocaleString() + ' recently changed projects'
+    const link = evidence?.kind === 'pinned'
+      ? (count === 1 ? ' lists ' : ' list ') + (evidence.versionName ?? 'this version') + '.'
+      : ' may need these files.'
+    return { tone: 'keep', label: 'Keep for active projects', detail: projects + link + ' ' + impact }
+  }
+  if (status === 'recent' || status === 'idle') {
+    const recent = status === 'recent'
+    const activity = recent ? 'There was activity in the last ' + days + ' days.' : 'No activity found for at least ' + days + ' days.'
+    return { tone: recent ? 'keep' : 'suggested', label: recent ? 'Keep for now' : 'Suggested',
+      detail: activity + (guide.kind === 'build' ? ' Let builds finish first. ' : ' ') + impact }
+  }
+  if (group.survey?.coverage === 'pending') {
+    return { tone: 'check', label: 'Checking projects…', detail: 'Wait for Nerion to check which projects might need this cache.' }
+  }
+  if (status === 'unknown' && group.problem) return { tone: 'check', label: 'Check first', detail: group.problem + ' ' + impact }
+  const check = evidence?.kind === 'unmatched' ? 'No version match in the projects checked.'
+    : evidence?.kind === 'pinned' ? 'A project lists ' + (evidence.versionName ?? 'this version') + '.'
+    : evidence?.fragment ? '' : guide.kind === 'build' ? 'Check for running builds first.'
+    : guide.kind === 'download' ? 'Other projects may need these files.' : ''
+  return { tone: 'check', label: 'Check first', detail: check ? check + ' ' + impact : impact }
+}
+
 export function reviewCaches(groups: CacheGroup[], days: number, now = Date.now()): CacheReview[] {
   const result = groups.map((g): CacheReview => {
     const newest = Math.max(g.ownerDate ?? 0, g.cacheDate ?? 0)
@@ -176,18 +219,22 @@ export function reviewCaches(groups: CacheGroup[], days: number, now = Date.now(
     const status = g.running ? 'running' : !g.availableKB ? 'keep' : g.type === 'tool' ? 'shared'
       : ageDays === null || g.type === 'other' ? 'unknown' : ageDays < days ? 'recent' : 'idle'
     const suggestedKB = status === 'idle' ? g.availableKB : 0
-    // Shared archives can be read often without ever changing. Surface older
-    // writes for inspection, never count them in the suggested cleanup total.
-    const olderShared = status === 'shared' ? g.items.filter(item =>
+    // Look for active projects at every cache age. Only the older breakdown
+    // depends on the last write. A project can read a cache without changing it.
+    const items = g.items.map(item => {
+      const active = !item.blocked && !item.caution && item.evidence ? activeMatches(item.evidence, days, now) : []
+      return { ...item, active, advice: cacheAdvice(item, g, status, active.length, days) }
+    })
+    const olderShared = status === 'shared' ? items.filter(item =>
       !item.blocked && item.changed && item.changed > 0 && item.changed <= now / 1000 - days * 86400) : []
-    const size = (items: CacheItem[]) => items.reduce((sum, i) => sum + i.entry.sizeKB, 0)
-    const keepShared = olderShared.filter(i => i.evidence && activeMatches(i.evidence, days, now).length > 0)
-    const generated = olderShared.filter(i => i.evidence?.kind === 'generated')
-    const reviewFirst = olderShared.filter(i => i.evidence?.kind === 'unmatched' && i.guide.kind === 'download')
+    const size = (rows: CacheItem[]) => rows.reduce((sum, i) => sum + i.entry.sizeKB, 0)
+    const olderLinked = olderShared.filter(i => i.active.length > 0)
+    const generated = olderShared.filter(i => !i.active.length && i.evidence?.kind === 'generated')
+    const reviewFirst = olderShared.filter(i => !i.active.length && i.evidence?.kind === 'unmatched' && i.guide.kind === 'download')
     return {
-      ...g, status, ageDays, suggestedKB, days, olderShared, olderSharedKB: size(olderShared),
+      ...g, items, status, ageDays, suggestedKB, olderShared, olderSharedKB: size(olderShared),
       generated, generatedKB: size(generated),
-      keepShared, keepSharedKB: size(keepShared), reviewFirst, reviewFirstKB: size(reviewFirst),
+      olderLinked, olderLinkedKB: size(olderLinked), reviewFirst, reviewFirstKB: size(reviewFirst),
     }
   })
   return result.sort(bySize)
@@ -198,15 +245,16 @@ export function reviewCaches(groups: CacheGroup[], days: number, now = Date.now(
 export function visibleCacheGroups(reviews: CacheReview[], filter: string, query: string, selected: ReadonlySet<string>) {
   const term = query.trim().toLowerCase()
   return reviews.flatMap(group => {
-    let items: CacheItem[]
+    let items: ReviewedCacheItem[]
     switch (filter) {
       case 'selected': items = group.items.filter(i => !i.blocked && selected.has(i.entry.path)); break
       case 'first': items = group.reviewFirst; break
-      case 'linked': items = group.keepShared; break
+      case 'linked': items = group.items.filter(i => i.active.length); break
+      case 'olderLinked': items = group.olderLinked; break
       case 'generated': items = group.generated; break
       case 'older': items = group.olderShared; break
       case 'uncertain': {
-        const classified = new Set([...group.reviewFirst, ...group.generated, ...group.keepShared])
+        const classified = new Set([...group.reviewFirst, ...group.generated, ...group.olderLinked])
         items = group.olderShared.filter(i => !classified.has(i))
         break
       }
@@ -220,6 +268,7 @@ export function visibleCacheGroups(reviews: CacheReview[], filter: string, query
           guide.title.toLowerCase().includes(term) || evidence?.source?.toLowerCase().includes(term) ||
           evidence?.reason.toLowerCase().includes(term) || evidence?.matches.some(m => m.file.toLowerCase().includes(term)))) return []
     const amount = items === group.items ? group.sizeKB : items.reduce((sum, i) => sum + i.entry.sizeKB, 0)
-    return [{ group, items, amount }]
+    const linkedKB = items.reduce((sum, i) => sum + (i.active.length ? i.entry.sizeKB : 0), 0)
+    return [{ group, items, amount, linkedKB }]
   }).sort(byAmount)
 }

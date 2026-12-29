@@ -16,7 +16,7 @@ const old = entry('.Trash/Image.png')
 
 describe('review selection and recovery', () => {
   it('does not justify a download using age or a stale automatic flag', () => {
-    const request = smartReview([a, b], new Set([a.path]), home, [], [], 60, [], [])
+    const request = smartReview([a, b], new Set([a.path]), home, [], [], [], [])
     const groups = reviewGroups(request, { deleteImmediately: false, items: [preview(b), preview(a)] }, home)
     expect(groups).toHaveLength(1)
     expect(groups[0].why).toContain('You selected')
@@ -26,7 +26,7 @@ describe('review selection and recovery', () => {
   it('includes only selected download checks and identifies which identical file stays', () => {
     const duplicate = { kind: 'duplicate' as const, path: b.path, keeper: home + '/Downloads/Keep.pdf',
       stamp: 'b', keeperStamp: 'c', ageDays: 4 }
-    const request = smartReview([b], new Set(), home, [], [], 60, [], [],
+    const request = smartReview([b], new Set(), home, [], [], [], [],
       [duplicate, { kind: 'installer', path: a.path, ageDays: 39, stamp: 'a' }])
     expect(request.checks).toEqual([duplicate])
     const groups = reviewGroups(request, { deleteImmediately: false, items: [preview(b)] }, home)

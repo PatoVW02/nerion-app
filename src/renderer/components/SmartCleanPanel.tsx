@@ -19,7 +19,7 @@ import { plural } from './CleanupGroupControls'
 import { DeveloperProjects } from './DeveloperProjects'
 import { DEFAULT_IDLE_DAYS, reviewProjects, type DependencyProject } from '../utils/project-dependencies'
 import { BuildCacheGroups } from './BuildCacheGroups'
-import type { CacheGroup } from '../utils/cache-groups'
+import type { CacheReview } from '../utils/cache-groups'
 import { detectRuntimePlatform } from '../../shared/platform'
 import { requiresStorageReview } from '../../shared/storage-guide'
 
@@ -30,14 +30,15 @@ export type CleanDraft = {
   leftovers: Set<string>
   suspicious: Set<string>
   idleDays: number
-  cacheDays: number
 }
 
 interface SmartCleanPanelProps {
   inspectedPath?: string
   onInspection: (item: Inspection | null) => void
   escapeEnabled: boolean
-  cacheGroups: CacheGroup[]
+  cacheGroups: CacheReview[]
+  cacheDays: number
+  setCacheDays: (days: number) => void
   overlapsReview: (path: string) => boolean
   systemEntries: DiskEntry[]
   downloadEntries: DiskEntry[]
@@ -495,6 +496,8 @@ export function SmartCleanPanel({
   inspectedPath, onInspection, escapeEnabled,
   allCleanable,
   cacheGroups,
+  cacheDays,
+  setCacheDays,
   overlapsReview,
   systemEntries,
   downloadEntries,
@@ -532,7 +535,6 @@ export function SmartCleanPanel({
   const manual = useMemo(() => cacheGroups.flatMap(g => g.items), [cacheGroups])
   const selectableCaches = useMemo(() => manual.filter(item => !item.blocked).map(item => item.entry), [manual])
 
-  const [cacheDays, setCacheDays] = useState(initialDraft?.cacheDays ?? DEFAULT_IDLE_DAYS)
   const [idleDays, setIdleDays] = useState(initialDraft?.idleDays ?? DEFAULT_IDLE_DAYS)
 
   // SmartClean manages its own selection — completely independent of the treemap /
@@ -603,8 +605,8 @@ export function SmartCleanPanel({
   const [selectedSuspicious, setSelectedSuspicious] = useState(() => initialDraft?.suspicious ?? new Set<string>())
 
   const close = useCallback(() => {
-    onClose({ downloads: report, automatic: automatic.current, scan: selectedScanPaths, leftovers: selectedLeftovers, suspicious: selectedSuspicious, idleDays, cacheDays })
-  }, [onClose, report, selectedScanPaths, selectedLeftovers, selectedSuspicious, idleDays, cacheDays])
+    onClose({ downloads: report, automatic: automatic.current, scan: selectedScanPaths, leftovers: selectedLeftovers, suspicious: selectedSuspicious, idleDays })
+  }, [onClose, report, selectedScanPaths, selectedLeftovers, selectedSuspicious, idleDays])
 
   useEffect(() => {
     if (securityAnalysis === null) setSelectedSuspicious(new Set())
@@ -890,7 +892,7 @@ export function SmartCleanPanel({
       : cache?.blocked
     const detail = download ? downloadHint(download).detail : leftover?.location ?? finding?.summary
     return {
-      path, category: category?.title, detail, blocked, cacheDays,
+      path, category: category?.title, detail, blocked,
       selected: !!parent || (leftover ? selectedLeftovers.has(path) : included.has(normalizeUiPath(path))),
       toggle: blocked ? undefined : () => {
         if (leftover) toggleLeftover(path)
@@ -898,7 +900,7 @@ export function SmartCleanPanel({
         else toggleScanEntry(path)
       },
     }
-  }, [inspectedPath, downloadRows, devEntries, cacheDays, manual, leftovers, visibleSuspicious, standard, included, isPremium,
+  }, [inspectedPath, downloadRows, devEntries, manual, leftovers, visibleSuspicious, standard, included, isPremium,
     selectedLeftovers, toggleLeftover, toggleSuspicious, toggleScanEntry])
   useEffect(() => onInspection(inspection), [inspection, onInspection])
 
@@ -1123,7 +1125,7 @@ export function SmartCleanPanel({
           {reviewEntries.length > 0 && <button type="button" className="clear-all" onClick={clearAll}>Deselect all</button>}
           <button type="button" className="panel-action primary" disabled={!reviewEntries.length}
             onClick={() => onReview(smartReview(reviewEntries, automatic.current, homeDir, projects, cacheGroups,
-              cacheDays, selectableLeftovers.filter(l => selectedLeftovers.has(l.path)),
+              selectableLeftovers.filter(l => selectedLeftovers.has(l.path)),
               visibleSuspicious.filter(f => selectedSuspicious.has(f.path)), report?.findings))}>Review <ArrowRight size={15} /></button>
         </div>
       </> : <button type="button" onClick={onUpgrade} className="panel-action primary">

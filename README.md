@@ -212,8 +212,17 @@ Grouping works locally without reading file contents, invoking Git or calling AI
 
 Choose the cache group count in Smart Clean to jump to the list. Each group
 shows an owner, total disk usage and any excluded space. Search by project, app
-or path. The 90-day default can be changed for this view without selecting items.
-A suggestion requires both the owner and its caches to be inactive.
+or path. The 90-day default can be changed without selecting items. Smart Clean
+and Info share that setting until the next scan, even if you close one panel.
+
+- **Suggested** means both the app or project and its caches look inactive.
+  You still choose whether to clear them.
+- **Keep for now** means the app, project or cache shows recent activity.
+- **Check first** means you should check for builds, files you need offline or
+  other projects that might use the cache. A tool being able to rebuild files
+  doesn’t mean you should remove them.
+
+Nerion checks activity locally.
 
 - Projects use the same checkout boundaries and newest edits as Developer
   projects. On macOS, Xcode Derived Data is linked by the workspace path in the
@@ -235,11 +244,13 @@ or Deep Scan their common parent. In **Smart Clean → Build & app caches**, cho
 a tool and click **Related projects** under a cache to see all matching
 projects, files and activity together. The same list is available in **Info**.
 
-- **Keep** means a project with changes in the selected window declares the
-  version or a related tool. Gradle wrappers and React Native or Hermes pins are
-  version matches. Java targets, Robolectric tests and React Native DevTools are
+- **Keep for active projects** applies at any cache age. A project changed
+  in the selected time period and lists this version or a related tool. Use the
+  **Active projects** filter to see all these caches. The **Older shared**
+  breakdown counts only the ones with older cache writes. Gradle wrappers
+  and React Native or Hermes pins are version matches. Java targets, Robolectric tests and React Native DevTools are
   possible links. These signals cannot prove a particular binary was used.
-- **Review first** is limited to older, replaceable, versioned downloads with no
+- **No version match** is limited to older, replaceable, versioned downloads with no
   matching declaration among the checked projects. A Gradle distribution must
   include its unpacked directory and completion marker. Verify download access,
   offline needs, other checkouts and active builds before removing anything.
