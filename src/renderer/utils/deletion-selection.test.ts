@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DiskEntry } from '../types'
-import { collapseOverlappingEntries, isCoveredByRemovedPath } from './deletion-selection'
+import { collapseOverlappingEntries, isCoveredByRemovedPath, selectedAncestors } from './deletion-selection'
 
 function entry(path: string): DiskEntry {
   return {
@@ -12,6 +12,20 @@ function entry(path: string): DiskEntry {
 }
 
 describe('deletion selection accounting', () => {
+  it('marks every ancestor without selecting it or matching sibling prefixes', () => {
+    const selected = new Set(['/Users/test/Project/Build/app', '/Users/test/Project/Build/log'])
+    expect(selectedAncestors(selected)).toEqual(new Set(['/', '/Users', '/Users/test', '/Users/test/Project', '/Users/test/Project/Build']))
+    expect(selected.size).toBe(2)
+    expect(selectedAncestors(selected).has('/Users/test/Pro')).toBe(false)
+    selected.clear()
+    expect(selectedAncestors(selected).size).toBe(0)
+  })
+
+  it('handles Windows drive letters, network shares and roots', () => {
+    const selected = new Set(['C:\\Example\\Build\\log', '//HOST/Cache/Project/file', '/'])
+    expect(selectedAncestors(selected)).toEqual(new Set(['c:/', 'c:/example', 'c:/example/build', '//host/cache', '//host/cache/project']))
+  })
+
   it('counts a selected parent and child as one top-level request', () => {
     const parent = entry('/Users/test/Downloads/archive')
     const child = entry('/Users/test/Downloads/archive/file.zip')

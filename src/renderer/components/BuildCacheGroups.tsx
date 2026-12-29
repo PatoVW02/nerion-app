@@ -12,7 +12,6 @@ interface Props {
   days: number
   setDays: (value: number) => void
   selected: ReadonlySet<string>
-  disabled: boolean
   onToggle: (path: string) => void
   onInfo: (entry: DiskEntry) => void
   onReveal: (path: string) => void
@@ -23,8 +22,6 @@ const date = (time: number) => new Date(time * 1000).toLocaleDateString(undefine
 })
 
 function explanation(g: CacheReview) {
-  if (g.running) return 'Running now. Quit the app before clearing its cache.'
-  if (g.status === 'keep') return g.problem ?? 'You can’t select these caches right now. See why below.'
   if (g.status === 'shared') return 'Keep caches linked to recently changed projects. Check the others for running builds and offline use.'
   if (g.status === 'unknown') return g.problem ?? 'Nerion couldn’t tell when you last used these files. Check them first.'
   if (g.status === 'recent') return 'Recent activity. Keep these caches for now.'
@@ -38,13 +35,13 @@ export function CacheRow({ row, open, toggle, ...props }: Omit<Props, 'groups' |
   row: VisibleGroup; open: boolean; toggle: () => void
 }) {
   const { group: g, items, amount, keepKB, priority } = row
-  const selected = items.filter(i => !i.blocked && props.selected.has(i.entry.path)).length
+  const selected = items.filter(i => props.selected.has(i.entry.path)).length
   const subset = items.length < g.items.length
   const single = items.length === 1 ? items[0] : undefined
   const allLinked = items.every(i => i.active.length > 0)
   const activity = g.ageDays ? plural(g.ageDays, 'day') + ' ago' : 'today'
-  const note = g.running ? 'Keep · app running' : allLinked ? 'Keep for active projects'
-    : g.status === 'keep' ? 'Keep · can’t check' : g.status === 'recent' ? 'Keep · active ' + activity
+  const note = allLinked ? 'Keep for active projects'
+    : g.status === 'recent' ? 'Keep · active ' + activity
     : keepKB > 0 && priority !== 'keep'
       ? (priority === 'suggested' ? 'Suggested ' : 'Check ') + formatSize(amount - keepKB) + ' · Keep ' + formatSize(keepKB)
     : g.suggestedKB ? 'Suggested · inactive for ' + plural(g.ageDays ?? 0, 'day')
@@ -63,15 +60,15 @@ export function CacheRow({ row, open, toggle, ...props }: Omit<Props, 'groups' |
         {g.ownerDate && <p>{g.type === 'app' ? 'Last used' : 'Project changed'} {date(g.ownerDate)}</p>}
         {!subset && g.cacheDate && <p>Latest cache change {date(g.cacheDate)}</p>}
         <p>{explanation(g)}</p>
-        {g.availableKB < g.sizeKB && <p>{formatSize(g.sizeKB - g.availableKB)} excluded</p>}
         {single && <p>{displayPath(single.entry.path)}</p>}
       </details>
       {items.map(item => {
-        const { entry, guide, advice, blocked, changed } = item
+        if (item.blocked) return null
+        const { entry, guide, advice, changed } = item
         return <div key={entry.path} data-inspected={props.inspectedPath === entry.path} className="cache-item border-t border-white/[0.06] py-2">
           <div className="flex items-start gap-2">
-            <input type="checkbox" aria-label={'Select ' + entry.path} disabled={props.disabled || !!blocked}
-              className="mt-0.5 shrink-0 accent-blue-500" checked={!blocked && props.selected.has(entry.path)}
+            <input type="checkbox" aria-label={'Select ' + entry.path}
+              className="mt-0.5 shrink-0 accent-blue-500" checked={props.selected.has(entry.path)}
               onChange={() => props.onToggle(entry.path)} />
             <button type="button" onClick={() => props.onInfo(entry)} title={entry.path} className="min-w-0 flex-1 text-left">
               <span className="flex flex-wrap items-baseline gap-x-2">
@@ -81,8 +78,7 @@ export function CacheRow({ row, open, toggle, ...props }: Omit<Props, 'groups' |
               </span>
               {!single && <span className="group-path" title={entry.path}>{displayPath(entry.path)}</span>}
               <span className="cache-advice" data-tone={advice.tone} title={advice.detail}>{advice.label}</span>
-              {blocked && <span> · {advice.detail}</span>}
-              {!single && !!changed && changed > 0 && !blocked && <span title="Cache changed"> · {date(changed)}</span>}
+              {!single && !!changed && changed > 0 && <span title="Cache changed"> · {date(changed)}</span>}
             </button>
             <button onClick={() => props.onReveal(entry.path)} className="mt-0.5 hover:text-zinc-100"
               aria-label={'Show in folder ' + entry.path} title="Show in folder"><FolderOpen size={14} /></button>
@@ -121,7 +117,7 @@ export function BuildCacheGroups(props: Props) {
       ...(reviews.some(g => g.items.some(i => i.active.length)) ? ['linked'] : [])])} name="caches" days={days} onDays={setDays}
       filter={filter} show={show} query={query} setQuery={setQuery}
       options={{ all: 'All', idle: 'Suggested', selected: 'Selected', project: 'Projects', app: 'Apps', tool: 'Shared tools',
-        recent: 'Recent', running: 'Running', unknown: 'Unknown', keep: 'Unavailable', older: 'Older shared',
+        recent: 'Recent', unknown: 'Unknown', older: 'Older shared',
         first: 'No version match', linked: 'Active projects', olderLinked: 'Older · active projects', uncertain: 'Check first' }}>
       {choose => <><p>Suggestions depend on when you used apps or changed projects.</p>
       {shorter && <button className={link} onClick={() => { setDays(shorter); choose('idle'); setQuery('') }}>

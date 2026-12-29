@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { DiskEntry, ScanIssue, ScanSummaryV1 } from '../types'
 import type { CacheActivity } from '../../shared/cache-activity'
 import { createCleanupCollector } from '../../shared/cleanup-candidates'
-import { cacheSources, groupCaches, reviewCaches, visibleCacheGroups } from './cache-groups'
+import { cacheSources, groupCaches, reviewCaches, selectableCacheGroups, visibleCacheGroups } from './cache-groups'
 import { createProjectIndex } from './project-dependencies'
 import { pathParent } from './path'
 
@@ -118,6 +118,43 @@ describe('build and app cache review', () => {
     expect(review(null, ago(120)).suggestedKB).toBe(0)
     expect(review(false, ago(90)).suggestedKB).toBe(10)
   })
+  it('removes running apps from search, filters and saved choices until they quit', () => {
+    const { add, results } = fixture()
+    const folder = add(code + '/Cache')
+    const selected = new Set([folder.path])
+    const reviews = (running: boolean) =>
+      results({ apps: { 'Visual Studio Code': { running, lastUsed: ago(120) } }, workspaces: [] }).reviews
+    const raw = reviews(true)
+    for (const filter of ['all', 'selected', 'app', 'running']) {
+      expect(visibleCacheGroups(raw, filter, 'code', selected)).toEqual([])
+    }
+    expect(selectableCacheGroups(raw)).toEqual([])
+    expect(raw[0].items[0].blocked).toContain('Quit')
+    expect(selectableCacheGroups(reviews(false))[0].items[0].entry).toEqual(folder)
+  })
+
+  it('measures only visible caches while preserving recent activity and sorting by selectable size', () => {
+    const { add, results } = fixture()
+    const selectable = add(chrome + '/Default/Cache', 110, 5)
+    const blocked = add(chrome + '/Profile 2/Code Cache', 1, 500)
+    add(code + '/Cache', 1, 20)
+    const { reviews } = results({ apps: {
+      'Google Chrome': { running: false, lastUsed: ago(120) },
+      'Visual Studio Code': { running: false, lastUsed: ago(120) },
+    }, workspaces: [] })
+    const chromeGroup = reviews[0]
+    const item = chromeGroup.items.find(i => i.entry.path === blocked.path)!
+    item.blocked = 'Cache in use.'
+    chromeGroup.availableKB -= blocked.sizeKB
+    const groups = selectableCacheGroups(reviews)
+    expect(groups.map(g => g.sizeKB)).toEqual([20, 5])
+    expect(groups[1]).toMatchObject({ name: 'Google Chrome', status: 'recent', ageDays: 1, suggestedKB: 0 })
+    expect(groups[1].items.map(i => i.entry.path)).toEqual([selectable.path])
+    expect(visibleCacheGroups(reviews, 'app', 'Profile 2', new Set())).toEqual([])
+    expect(visibleCacheGroups(reviews, 'selected', '', new Set([blocked.path]))).toEqual([])
+    expect(chromeGroup.sizeKB).toBe(505)
+  })
+
   it('keeps shared tools separate even if one project and all downloads appear old', () => {
     const { project, add, results } = fixture()
     project()

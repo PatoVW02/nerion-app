@@ -7,7 +7,7 @@ import { EmptyState } from './EmptyState'
 import { ScanningLoader } from './ScanningLoader'
 import { SelectionBar } from './SelectionBar'
 import { getVirtualWindow } from '../utils/virtual-list'
-import { smallerItemFilter } from '../utils/storage-map'
+import { selectedAncestors } from '../utils/deletion-selection'
 import { MapCanvas } from './MapCanvas'
 import { folderTones, MapItem, type MapActions } from './MapItems'
 import { pathBasename } from '../utils/path'
@@ -98,15 +98,6 @@ export function TreemapView({
   onContinue,
 }: TreemapViewProps) {
   const [hovered, highlight] = useState<DiskEntry | null>(null)
-  const [subset, setSubset] = useState<{
-    folder?: string; includes: (entry: DiskEntry) => boolean; query: string
-  } | null>(null)
-  const smaller = subset?.folder === scanningPath ? subset : null
-  // Keep membership stable as the map repacks. Resolve against the current
-  // entries so a size change or removal never leaves a stale tile.
-  const currentEntries = useMemo(() => smaller
-    ? entries.filter(smaller.includes)
-    : entries, [entries, smaller])
   const listViewportRef = useRef<HTMLDivElement>(null)
   const listScrollFrame = useRef<number | null>(null)
   const [listViewportHeight, setListViewportHeight] = useState(0)
@@ -196,14 +187,7 @@ export function TreemapView({
   }, [])
   useLayoutEffect(() => {
     setQuery('')
-    setSubset(null)
   }, [scanningPath])
-  useLayoutEffect(() => {
-    if (smaller && !currentEntries.length) {
-      setQuery(smaller.query)
-      setSubset(null)
-    }
-  }, [smaller, currentEntries])
   useLayoutEffect(() => {
     if (!scanning && !virtualRoot) highlight(item => item && entries.includes(item) ? item : null)
   }, [scanning, virtualRoot, entries])
@@ -213,29 +197,22 @@ export function TreemapView({
     highlight(null)
     setListScrollTop(0)
     if (listViewportRef.current) listViewportRef.current.scrollTop = 0
-  }, [scanningPath, term, smaller])
+  }, [scanningPath, term])
   useEffect(() => {
     setItemDates({})
   }, [scanningPath, scanning])
 
-  const visibleEntries = useMemo(() => currentEntries.filter(e => e.sizeKB > 0 &&
-    (!term || e.name.toLocaleLowerCase().includes(term))), [currentEntries, term])
+  const visibleEntries = useMemo(() => entries.filter(e => e.sizeKB > 0 &&
+    (!term || e.name.toLocaleLowerCase().includes(term))), [entries, term])
 
-  function openSmaller(start: number) {
-    setSubset({ folder: scanningPath, includes: smallerItemFilter(visibleEntries, start, virtualRoot), query })
-    setQuery('')
-  }
-  function backToMap() {
-    setQuery(smaller?.query ?? '')
-    setSubset(null)
-  }
   // Quick Scan rebuilds its virtual root rows after every batch.
   const active = hovered && virtualRoot
     ? visibleEntries.find(entry => entry.path === hovered.path) ?? null
     : hovered
   const tones = useMemo(() => folderTones(entries), [entries])
+  const partialPaths = useMemo(() => selectedAncestors(selectedPaths), [selectedPaths])
   const actions: MapActions = {
-    tones, active, highlight, selectedPaths, homeDir, protectionFor, onNavigate, onToggleSelect, onContextMenu, onInfo,
+    tones, active, highlight, selectedPaths, partialPaths, homeDir, protectionFor, onNavigate, onToggleSelect, onContextMenu, onInfo,
   }
 
   // ── List panel — sorted entries ────────────────────────────────────────────
@@ -346,13 +323,7 @@ export function TreemapView({
   const hasEntries = visibleEntries.length > 0
 
   return (
-    <div className="storage-content flex flex-row w-full h-full overflow-hidden"
-      onKeyDown={event => {
-        if (event.key === 'Escape' && smaller && !event.defaultPrevented) {
-          event.stopPropagation()
-          backToMap()
-        }
-      }}>
+    <div className="storage-content flex flex-row w-full h-full overflow-hidden">
 
       {/* ── Left list panel ─────────────────────────────────────────────────── */}
       <div
@@ -371,8 +342,8 @@ export function TreemapView({
         <div className="map-search-row">
           <div className="map-search">
             <Search size={15} />
-            <input ref={search} type="text" aria-label={smaller ? 'Filter smaller items' : 'Filter this folder'} value={query}
-              placeholder={smaller ? 'Filter smaller items' : 'Filter this folder'} onChange={e => setQuery(e.target.value)}
+            <input ref={search} type="text" aria-label="Filter this folder" value={query}
+              placeholder="Filter this folder" onChange={e => setQuery(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery('') }
               }} />
@@ -476,15 +447,13 @@ export function TreemapView({
       <div className="storage-map">
         {term && !hasEntries ? (
           <div className="scan-progress">
-            <p>{scanning ? 'No matches yet.' : smaller ? 'No matches among the smaller items.' : 'No matches in this folder.'}</p>
+            <p>{scanning ? 'No matches yet.' : 'No matches in this folder.'}</p>
             <button className="scan-link" onClick={() => setQuery('')}>Clear filter</button>
-            {smaller && <button className="scan-link" onClick={backToMap}>Back to map</button>}
           </div>
         ) : !hasEntries ? (
           scanning ? <ScanningLoader folderName={folderName} />
             : error ? <EmptyState type="error" error={error} /> : <EmptyState type="empty" />
-        ) : <MapCanvas key={scanningPath} entries={visibleEntries} actions={actions}
-          filter={term} smaller={!!smaller} openSmaller={openSmaller} back={backToMap} />}
+        ) : <MapCanvas key={scanningPath} entries={visibleEntries} actions={actions} />}
       </div>
     </div>
   )

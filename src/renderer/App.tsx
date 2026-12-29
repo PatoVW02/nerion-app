@@ -670,6 +670,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
               cacheDays={cacheDays}
               setCacheDays={setCacheDays}
               overlapsReview={overlapsReview}
+              protectionFor={protectionFor}
               fullTree={tree}
               systemEntries={systemEntries}
               downloadEntries={downloadEntries}

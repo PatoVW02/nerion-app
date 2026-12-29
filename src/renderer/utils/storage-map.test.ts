@@ -1,69 +1,68 @@
 import { describe, expect, it } from 'vitest'
 import type { DiskEntry } from '../types'
-import { mapLayout, share, smallerItemFilter, MAP_GAP } from './storage-map'
+import { mapLayout, share } from './storage-map'
 
 function items(...sizes: number[]): DiskEntry[] {
   return sizes.map((sizeKB, i) => ({ path: '/test/' + i, name: String(i), sizeKB, isDir: i % 2 === 0 }))
 }
 
 describe('storage map', () => {
-  it('keeps the open group through new batches, using current sizes and dropping removed items', () => {
-    const before = items(600, 20, 10)
-    const included = smallerItemFilter(before, 1, false)
-    const changed = { ...before[2], sizeKB: 88 }
-    const after = [{ ...before[0], name: 'new', path: '/test/new' }, before[0], changed]
-    expect(after.filter(included)).toEqual([changed])
-  })
-  it('distinguishes same-name folders when Quick Scan refreshes its root rows', () => {
-    const sameName = ['/a/cache', '/b/cache'].map(path => ({ path, name: 'cache', sizeKB: 9, isDir: true }))
-    const included = smallerItemFilter(sameName, 1, true)
-    expect(sameName.map(item => ({ ...item })).filter(included)).toEqual([sameName[1]])
-  })
-  it('keeps actual area proportions without raising the minimum or capping the largest', () => {
-    const data = items(800, 200)
-    const layout = mapLayout(data, 1000, 460, 0)
-    expect(layout.remaining).toBe(0)
-    const area = layout.blocks.map(b => (b.w + MAP_GAP) * (b.h + MAP_GAP))
-    expect(area[0] / area[1]).toBeCloseTo(4, 1)
+  it('packs the full folder at true proportions including subpixel files', () => {
+    const data = items(100000, 200, 1)
+    const { blocks, total, at } = mapLayout(data, 800, 540, 0)
+    expect(total).toBe(100201)
+    expect(blocks).toHaveLength(3)
+    for (const [i, b] of blocks.entries()) {
+      expect(b.w * b.h).toBeCloseTo(800 * 540 * data[i].sizeKB / total, 6)
+      expect(at(b.x + b.w / 2, b.y + b.h / 2)).toBe(i)
+    }
     expect(share(800, 1000)).toBe('80%')
     expect(share(1, 100000)).toBe('<0.1%')
     expect(share(99999, 100000)).toBe('>99.9%')
   })
-  it('gives the smallest items a readable row and lets detail bring them back into the map', () => {
+
+  it('gives smaller files more room in Detail while preserving size order and exact totals', () => {
     const data = items(100000, 200, 1)
-    const layout = mapLayout(data, 800, 540, 0)
-    expect(layout.blocks).toHaveLength(1)
-    expect(layout.remaining).toBe(2)
-    expect(layout.previews).toBe(2)
-    expect(mapLayout(data, 800, 540, 1).remaining).toBe(0)
+    const area = (detail: number) => mapLayout(data, 800, 540, detail).blocks.map(b => b.w * b.h)
+    const zoomed = area(1)
+    expect(zoomed[2]).toBeGreaterThan(area(0)[2])
+    expect(zoomed[0]).toBeGreaterThan(zoomed[1])
+    expect(zoomed[1]).toBeGreaterThan(zoomed[2])
     expect(data.map(e => e.sizeKB)).toEqual([100000, 200, 1])
+    expect(mapLayout(data, 800, 540, 1).total).toBe(100201)
   })
-  it('accounts for every entry past the original block limit with bounded work', () => {
+
+  it('resolves pointer hits on individual files beyond the interactive tile limit', () => {
     const data = Array.from({ length: 35000 }, (_, i) => ({ path: '/' + i, isDir: true, name: String(i), sizeKB: 35000 - i }))
-    const { blocks, remaining, previews } = mapLayout(data, 1280, 768, .6)
-    expect(blocks.length).toBeLessThan(120)
-    expect(remaining).toBe(data.length - blocks.length)
-    expect(previews).toBeLessThan(remaining)
-    expect(data.slice(blocks.length).at(-1)?.sizeKB).toBe(1)
+    const { blocks, at } = mapLayout(data, 1280, 768, .6)
+    expect(blocks.length).toBe(data.length)
+    const hits = blocks.map(b => at(b.x + b.w / 2, b.y + b.h / 2))
+    expect(hits.every((hit, i) => hit === i)).toBe(true)
+    expect(at(1280, 768)).toBe(-1)
+    expect(at(-1, 0)).toBe(-1)
   })
+
   it('works without a visible canvas or results', () => {
     expect(mapLayout([], 800, 600, 0).blocks).toEqual([])
     expect(mapLayout(items(1), 0, 0, 0).blocks).toEqual([])
-    expect(mapLayout(items(81, 1), 270, 90, 0).shelfHeight).toBe(90)
-    expect(mapLayout(items(81, 1), 270, 100, 0).blocks).toHaveLength(1)
+    expect(mapLayout(items(81, 1), 270, 90, 0).blocks).toHaveLength(2)
+    expect(mapLayout(items(1), 270, 90, 0).at(100, 50)).toBe(0)
   })
-  it('keeps labels and independent controls in bounds across narrow, short and desktop maps', () => {
+
+  it('covers narrow, short and desktop maps once with no clipped or overlapping blocks', () => {
     const data = Array.from({ length: 130 }, (_, i) => ({ name: String(i), path: '/d/' + i, sizeKB: 170000 / (i + 1), isDir: true }))
+    const epsilon = 1e-7
     for (const [w, h] of [[209, 210], [230, 531], [480, 160], [700, 508], [800, 618], [1250, 791]]) {
       for (const detail of [0, .4, 1]) {
-        const { blocks, remaining, previews, shelfHeight } = mapLayout(data, w, h, detail)
-        expect(blocks.length + remaining).toBe(data.length)
-        expect(previews).toBeLessThanOrEqual(remaining)
+        const { blocks, at } = mapLayout(data, w, h, detail)
+        expect(blocks.length).toBe(data.length)
+        expect(blocks.reduce((sum, b) => sum + b.w * b.h, 0)).toBeCloseTo(w * h, 5)
         for (const [i, b] of blocks.entries()) {
-          expect(b.w >= 118 && b.h >= 68 && b.x >= 0 && b.y >= 0).toBe(true)
-          expect(b.x + b.w <= w && b.y + b.h <= h - shelfHeight).toBe(true)
-          expect(blocks.slice(0, i).every(a => a.x + a.w <= b.x || b.x + b.w <= a.x ||
-            a.y + a.h <= b.y || b.y + b.h <= a.y)).toBe(true)
+          expect(b.w > 0 && b.h > 0 && b.x >= 0 && b.y >= 0).toBe(true)
+          expect(b.x + b.w <= w + epsilon && b.y + b.h <= h + epsilon).toBe(true)
+          expect(at(b.x + b.w / 2, b.y + b.h / 2)).toBe(i)
+          expect(blocks.slice(0, i).every(a => a.x + a.w <= b.x + epsilon || b.x + b.w <= a.x + epsilon ||
+            a.y + a.h <= b.y + epsilon || b.y + b.h <= a.y + epsilon)).toBe(true)
         }
       }
     }

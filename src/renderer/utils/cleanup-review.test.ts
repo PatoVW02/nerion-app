@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { DiskEntry } from '../types'
+import type { AppLeftover, DiskEntry } from '../types'
 import type { CleanupPreviewItem } from '../../shared/contracts'
-import { reviewGroups, reviewTotals, smartReview } from './cleanup-review'
+import { reviewGroups, reviewTotals, selectableLeftovers, smartReview } from './cleanup-review'
 
 const home = '/Users/test'
 const entry = (path: string, isDir = false): DiskEntry => ({
@@ -15,6 +15,22 @@ const b = entry('Downloads/Document.pdf')
 const old = entry('.Trash/Image.png')
 
 describe('review selection and recovery', () => {
+  it('only offers leftovers that can be selected in full, including secondary locations', () => {
+    const artifact = (name: string) => ({ ...entry('Library/' + name), allocatedBytes: 409600,
+      location: 'Library', sizeComplete: true })
+    const first = artifact('Cache')
+    const second = artifact('Preferences')
+    const group: AppLeftover = { ...first, id: 'app', appName: 'App', bundleId: null, confidence: 'recommended',
+      allocatedBytes: 819200, sizeKB: 800, evidence: [], installedConflicts: [], complete: true, artifacts: [first, second] }
+    const choices: AppLeftover[] = [group, { ...group, id: 'manual', confidence: 'review' }, { ...group, id: 'empty', artifacts: [] }]
+    const allow = () => false
+    expect(selectableLeftovers(choices, allow, new Set())).toEqual([group])
+    for (const { path } of group.artifacts) {
+      expect(selectableLeftovers(choices, p => p === path, new Set())).toEqual([])
+      expect(selectableLeftovers(choices, allow, new Set([path]))).toEqual([])
+    }
+  })
+
   it('does not justify a download using age or a stale automatic flag', () => {
     const request = smartReview([a, b], new Set([a.path]), home, [], [], [], [])
     const groups = reviewGroups(request, { deleteImmediately: false, items: [preview(b), preview(a)] }, home)

@@ -109,17 +109,19 @@ Notes:
   A new scan refreshes sizes. The total is measured storage, not a promise
   of space recovered.
 - **Smart Clean** shows suggestions first, then items to check, then items to
-  keep. Within each group, larger items appear first.
-  Open a group to scroll through every matching item, including managed
-  folders. Categories with no measured size come last. A size describes the items shown.
+  keep. Within each group, larger items appear first. Lists, counts and
+  sizes only include items you can select. **Keep** is advice. Blocked items
+  and empty groups stay hidden. Deselect a folder to choose individual items
+  inside it. The free preview shows category summaries.
   The Review button only includes your selection. **Storage map** lets you
   browse manually. Open a folder to look inside, or use the info button to
   see details. Select files individually to prepare a manual review.
-- In **Storage map**, the main blocks are sized relative to each other.
-  Hover or focus an item to highlight it in both views. **Detail** enlarges
-  smaller blocks without changing the numbers. **Reset** restores the scale.
-  Look below the map for **Smaller items**. Choose **View all** to filter or
-  select within that set. **Back to map** restores your previous filter.
+- In **Storage map**, every file and folder gets a block sized by disk use.
+  Hover over a small block to see its name and size, or find it in the list.
+  **Detail** gives smaller blocks more room without changing the measured sizes.
+  **Reset** restores the original proportions. A blue minus means items inside
+  that folder are selected. Hover over a shortened folder name in the path to
+  see its full name.
 - **Start Deep Scan** opens the map directly. Choose a folder first to narrow
   the search. **Scan options** lets you change scope or go back to the
   current results. Starting another scan replaces the previous selection.
@@ -212,8 +214,8 @@ Grouping works locally without reading file contents, invoking Git or calling AI
 ### Build & app caches in Smart Clean
 
 Choose the cache group count in Smart Clean to jump to the list. Each group
-shows an owner, total disk usage and any excluded space. Search by project, app
-or path. The 90-day default can be changed without selecting items. Smart Clean
+shows its owner and the size of the caches you can select. Search by project,
+app or path. The 90-day default can be changed without selecting items. Smart Clean
 and Info share that setting until the next scan, even if you close one panel.
 
 - **Suggested** means both the app or project and its caches look inactive.

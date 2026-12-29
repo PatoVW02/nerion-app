@@ -5,6 +5,7 @@ import type { AppLeftover, DiskEntry, SuspiciousFinding } from '../types'
 import type { CacheReview } from './cache-groups'
 import type { ProjectReview } from './project-dependencies'
 import { normalizeUiPath, pathBasename, pathParent } from './path'
+import { bySize } from './cleanup-order'
 import { selectedParent } from './deletion-selection'
 
 export type Source = 'smart' | 'files' | 'background' | 'overview'
@@ -22,6 +23,14 @@ function location(path: string, home: string | null) {
   if (/\/(?:\.?cache|caches|deriveddata)(?:\/|$)/.test(key)) return 'Cached files'
   if (key.includes('/tmp/') || key.includes('/temp/')) return 'Temporary files'
   return 'Standard cleanup'
+}
+
+// Review expands a leftover into all its files. Only offer the group if
+// every file can go to Review, including files outside the primary location.
+export function selectableLeftovers(groups: AppLeftover[], overlapsReview: (path: string) => boolean, removed: ReadonlySet<string>) {
+  const available = (path: string) => !removed.has(path) && !overlapsReview(path)
+  return groups.filter(group => group.confidence === 'recommended' && group.artifacts.length > 0 &&
+    available(group.path) && group.artifacts.every(file => available(file.path))).sort(bySize)
 }
 
 export function standardSummary(entries: DiskEntry[], home: string | null) {

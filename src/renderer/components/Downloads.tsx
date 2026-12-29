@@ -7,7 +7,7 @@ import { plural } from './CleanupGroupControls'
 
 type Row = { entry: DiskEntry; file: DownloadFinding }
 type Props = {
-  rows: Row[]; checking: boolean; failed: boolean; limited: boolean; disabled: boolean
+  rows: Row[]; checking: boolean; failed: boolean; limited: boolean
   inspectedPath?: string; selected: Set<string>; onCheck: () => void
   onToggle: (path: string) => void; onReveal: (path: string) => void; onInfo: (entry: DiskEntry) => void
 }
@@ -18,7 +18,7 @@ function DownloadList(props: Props) {
       const { path, name } = entry
       return <div className="download-row" key={path} data-inspected={props.inspectedPath === path}>
         <div>
-          <input type="checkbox" disabled={props.disabled} aria-label={'Select ' + name}
+          <input type="checkbox" aria-label={'Select ' + name}
             checked={props.selected.has(path)} onChange={() => props.onToggle(path)} />
           <button type="button" className="download-name" title={path} onClick={() => props.onInfo(entry)}>
             <strong>{name}</strong><Info size={13} />

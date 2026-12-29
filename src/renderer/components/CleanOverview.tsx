@@ -1,4 +1,4 @@
-import { Braces, ChevronRight, Download, Files, HardDrive, Layers3, ScanLine } from 'lucide-react'
+import { Braces, ChevronRight, Download, Files, HardDrive, Layers3, LockKeyhole, ScanLine } from 'lucide-react'
 import type { CleanupPriority } from '../utils/cleanup-order'
 import { formatSize } from '../utils/format'
 
@@ -38,7 +38,7 @@ export function CleanOverview({ rows, open, premium }: {
             {amount !== undefined && formatSize(amount)}
             {premium && selected > 0 && <small>{selected.toLocaleString()} selected</small>}
           </span>
-          <ChevronRight size={15} aria-hidden />
+          {premium ? <ChevronRight size={15} aria-hidden /> : <LockKeyhole size={14} aria-label="Unlock Smart Clean" />}
         </button>
       })}
     </nav>

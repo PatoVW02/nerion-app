@@ -17,6 +17,22 @@ export function selectedParent(path: string, selected: { has: (key: string) => b
   return null
 }
 
+// Index complete path segments once per selection, even across Quick Scan
+// roots. This is display state only. No parent becomes a deletion target.
+export function selectedAncestors(paths: ReadonlySet<string>): Set<string> {
+  const parents = new Set<string>()
+  for (const path of paths) {
+    let cursor = normalizeUiPath(path)
+    while (cursor) {
+      const parent = pathParent(cursor)
+      if (parent === cursor || parents.has(parent)) break
+      parents.add(parent)
+      cursor = parent
+    }
+  }
+  return parents
+}
+
 /** A removed directory covers stale child selections as well as itself. */
 export function isCoveredByRemovedPath(itemPath: string, removedPaths: string[]): boolean {
   return removedPaths.some((removedPath) => isSameOrDescendantPath(itemPath, removedPath))

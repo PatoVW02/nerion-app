@@ -1,9 +1,10 @@
 import type { CSSProperties, MouseEvent } from 'react'
-import { Check, File, FileArchive, FileCode2, FileImage, FileText, FileVideo, Info, LockKeyhole, Music } from 'lucide-react'
+import { Check, File, FileArchive, FileCode2, FileImage, FileText, FileVideo, Info, LockKeyhole, Minus, Music } from 'lucide-react'
 import type { DiskEntry } from '../types'
 import type { ProtectionFor } from '../../shared/protection'
 import { isContentOnlyProtectedRoot } from '../utils/criticalPaths'
-import { share } from '../utils/storage-map'
+import { MAP_CONTROLS, share } from '../utils/storage-map'
+import { normalizeUiPath } from '../utils/path'
 import { formatSize } from '../utils/format'
 
 const blues = ['ocean', 'blue', 'iris', 'turquoise', 'sky']
@@ -27,7 +28,7 @@ function tone(entry: DiskEntry) {
 export function folderTones(entries: readonly DiskEntry[]) {
   const tones = new Map<DiskEntry, string>()
   const recent: string[] = []
-  for (const entry of entries.slice(0, 120)) {
+  for (const entry of entries.slice(0, MAP_CONTROLS)) {
     if (!entry.isDir) continue
     const preferred = tone(entry)
     const chosen = recent.includes(preferred) ? blues.find(t => !recent.includes(t))! : preferred
@@ -59,6 +60,7 @@ export interface MapActions {
   homeDir: string | null
   tones: ReadonlyMap<DiskEntry, string>
   selectedPaths: ReadonlySet<string>
+  partialPaths: ReadonlySet<string>
   active: DiskEntry | null
   highlight: (entry: DiskEntry | null) => void
   onNavigate: (entry: DiskEntry) => void
@@ -73,12 +75,13 @@ interface ItemProps {
   style?: CSSProperties
   date?: string
   total?: number
-  layout: 'block' | 'row' | 'small' | 'grid'
+  layout: 'block' | 'row'
 }
 
 export function MapItem({ entry, actions, style, layout, date, total }: ItemProps) {
   const { homeDir, selectedPaths, highlight, onContextMenu, onToggleSelect, onNavigate, onInfo } = actions
   const selected = selectedPaths.has(entry.path)
+  const partial = !selected && entry.isDir && actions.partialPaths.size > 0 && actions.partialPaths.has(normalizeUiPath(entry.path))
   const protection = actions.protectionFor(entry.path)
   const locked = !!protection
   const row = layout === 'row'
@@ -93,21 +96,24 @@ export function MapItem({ entry, actions, style, layout, date, total }: ItemProp
   }
 
   return <div className={row ? 'map-row' : 'map-tile'} data-layout={layout} data-tone={actions.tones.get(entry) ?? tone(entry)}
-    data-active={actions.active === entry} data-selected={selected} style={style}
+    data-active={actions.active === entry} data-selected={selected} data-partial={partial} style={style}
     onMouseEnter={() => highlight(entry)} onMouseLeave={() => highlight(null)}
     onFocus={e => { if (e.target.matches(':focus-visible')) highlight(entry) }}
     onBlur={() => highlight(null)} onContextMenu={context}>
     {/* The checkbox and opener are siblings, so toggling never opens a folder. */}
-    <button type="button" className="map-check" aria-pressed={selected}
+    <button type="button" className="map-check" aria-pressed={partial ? 'mixed' : selected}
+      aria-description={partial ? 'Some items inside are selected.' : undefined}
       aria-label={(selected ? 'Deselect ' : 'Select ') + (isContentOnlyProtectedRoot(entry.path, homeDir) ? 'contents of ' : '') + entry.name}
-      title={protection && !selected ? protection.title + ' · ' + protection.reason : undefined}
+      title={protection && !selected ? protection.title + ' · ' + protection.reason
+        : partial ? 'Some items inside are selected. Click to select the whole folder.' : undefined}
       disabled={locked && !selected} onClick={() => onToggleSelect(entry)}>
-      {locked && !selected ? <LockKeyhole size={13} /> : <span>{selected && <Check size={12} strokeWidth={3} />}</span>}
+      {partial ? <span><Minus size={12} strokeWidth={3} /></span>
+        : locked && !selected ? <LockKeyhole size={13} /> : <span>{selected && <Check size={12} strokeWidth={3} />}</span>}
     </button>
     <button type="button" className="map-open" aria-label={label} aria-description={protection?.reason} onClick={() => onNavigate(entry)}
-      title={entry.name + ' · ' + size + (portion ? ' · ' + portion : '') + '\n' + entry.path}>
+      title={row ? entry.name + ' · ' + size + '\n' + entry.path : undefined}>
       <SymbolIcon entry={entry} />
-      <bdi className="map-filename">{entry.name}</bdi>
+      <bdi className="map-filename">{partial && locked && <LockKeyhole className="map-protected" size={12} aria-hidden />}{entry.name}</bdi>
       {row ? <span className="map-values">
         <span>{size}</span><span data-created>{date}</span>
       </span> : <span className="map-metrics">

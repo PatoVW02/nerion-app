@@ -12,14 +12,15 @@ import { ArrowRight, Check, ChevronLeft, ChevronRight, Info, Minus, Sparkles, X 
 import { CleanOverview, categories, type Category, type CategoryRow } from './CleanOverview'
 import { Downloads } from './Downloads'
 import { inDownloads, type DownloadReport } from '../../shared/downloads'
-import { downloadHint, smartReview, standardSummary, type ReviewRequest } from '../utils/cleanup-review'
+import { downloadHint, smartReview, standardSummary, selectableLeftovers, type ReviewRequest } from '../utils/cleanup-review'
 import type { Inspection } from '../utils/inspector'
 import { collapseOverlappingEntries, selectedParent } from '../utils/deletion-selection'
 import { plural } from './CleanupGroupControls'
 import { DeveloperProjects } from './DeveloperProjects'
 import { DEFAULT_IDLE_DAYS, reviewProjects, type DependencyProject } from '../utils/project-dependencies'
 import { BuildCacheGroups } from './BuildCacheGroups'
-import type { CacheReview } from '../utils/cache-groups'
+import type { ProtectionFor } from '../../shared/protection'
+import { selectableCacheGroups, type CacheReview } from '../utils/cache-groups'
 import { detectRuntimePlatform } from '../../shared/platform'
 import { requiresStorageReview } from '../../shared/storage-guide'
 
@@ -40,6 +41,7 @@ interface SmartCleanPanelProps {
   cacheDays: number
   setCacheDays: (days: number) => void
   overlapsReview: (path: string) => boolean
+  protectionFor: ProtectionFor
   systemEntries: DiskEntry[]
   downloadEntries: DiskEntry[]
   downloadsPartial: boolean
@@ -61,7 +63,7 @@ interface SmartCleanPanelProps {
   onReview: (request: ReviewRequest) => void
   initialDraft: CleanDraft | null
   onClose: (draft: CleanDraft) => void
-  /** Whether the user has an active license. False → preview mode (read-only). */
+  /** Without a license, show category summaries only. */
   isPremium: boolean
   /** Opens the upgrade/paywall modal. Called from the preview-mode footer CTA. */
   onUpgrade: () => void
@@ -87,23 +89,11 @@ function FileIcon({ className = 'w-3.5 h-3.5 text-zinc-400 shrink-0' }: { classN
   )
 }
 
-function ProtectedBadge() {
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/20 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300 shrink-0">
-      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 11V8a4 4 0 118 0v3m-9 0h10a1 1 0 011 1v7a1 1 0 01-1 1H7a1 1 0 01-1-1v-7a1 1 0 011-1z" />
-      </svg>
-      <span>Protected</span>
-    </span>
-  )
-}
-
 // ─── Item context menu ────────────────────────────────────────────────────────
 
 interface ItemCtxMenuProps {
   x: number
   y: number
-  canSelect: boolean
   isSelected: boolean
   onToggle: () => void
   onInfo?: () => void
@@ -111,7 +101,7 @@ interface ItemCtxMenuProps {
   onClose: () => void
 }
 
-function ItemCtxMenu({ x, y, canSelect, isSelected, onToggle, onInfo, onReveal, onClose }: ItemCtxMenuProps) {
+function ItemCtxMenu({ x, y, isSelected, onToggle, onInfo, onReveal, onClose }: ItemCtxMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -134,19 +124,17 @@ function ItemCtxMenu({ x, y, canSelect, isSelected, onToggle, onInfo, onReveal, 
       style={{ position: 'fixed', top: Math.min(y, window.innerHeight - 116), left: Math.min(x, window.innerWidth - 198), zIndex: 9999 }}
       className="glass-popover min-w-[160px] rounded-lg border py-1 text-xs"
     >
-      {canSelect && (
-        <button
-          onClick={() => { onToggle(); onClose() }}
-          className="w-full flex items-center gap-2.5 px-3 py-1.5 text-zinc-200 hover:bg-white/[0.06] transition-colors text-left"
-        >
-          <svg className="w-3.5 h-3.5 text-zinc-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            {isSelected
-              ? <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />}
-          </svg>
-          {isSelected ? 'Deselect' : 'Select'}
-        </button>
-      )}
+      <button
+        onClick={() => { onToggle(); onClose() }}
+        className="w-full flex items-center gap-2.5 px-3 py-1.5 text-zinc-200 hover:bg-white/[0.06] transition-colors text-left"
+      >
+        <svg className="w-3.5 h-3.5 text-zinc-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          {isSelected
+            ? <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />}
+        </svg>
+        {isSelected ? 'Deselect' : 'Select'}
+      </button>
 
       {onInfo && <button
         onClick={() => { onInfo(); onClose() }}
@@ -195,7 +183,6 @@ function groupEntries(node: TreeNode): DiskEntry[] {
 // ─── Tree item (scan-tree section) ────────────────────────────────────────────
 
 interface TreeItemProps {
-  homeDir: string | null
   inspectedPath?: string
   node: TreeNode
   depth: number
@@ -204,27 +191,22 @@ interface TreeItemProps {
   onBatch: (entries: DiskEntry[], select: boolean) => void
   onInfo: (entry: DiskEntry) => void
   onRevealInFinder: (path: string) => void
-  /** True when an ancestor cleanable node is already selected — this node is implicitly covered. */
-  parentSelected?: boolean
-  /** Preview mode: show items but block all selection interactions. */
-  disabled?: boolean
 }
 
-const TreeItem = memo(function TreeItem({ node, homeDir, inspectedPath, depth, selectedPaths, onToggle, onBatch, onInfo, onRevealInFinder, parentSelected, disabled }: TreeItemProps) {
+const TreeItem = memo(function TreeItem({ node, inspectedPath, depth, selectedPaths, onToggle, onBatch, onInfo, onRevealInFinder }: TreeItemProps) {
   const [expanded, setExpanded] = useState(false)
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null)
 
-  const hasChildren = node.children.length > 0
-  const isDir = node.entry ? node.entry.isDir : true  // intermediate nodes are always dirs
-  const critical = isCriticalPath(node.path, homeDir)
-
-  const checked = !!parentSelected || (node.isCleanable && selectedPaths.has(node.path))
+  const isDir = node.entry ? node.entry.isDir : true
+  const checked = node.isCleanable && selectedPaths.has(node.path)
+  // A selected folder already covers its children. Unchecking it restores
+  // individual choices without expanding the selection or duplicating sizes.
+  const hasChildren = node.children.length > 0 && !checked
   const targets = useMemo(() => node.children.flatMap(groupEntries), [node])
   const all = checked || (!node.entry && targets.length > 0 && targets.every(e => selectedPaths.has(e.path)))
   const targetCount = all ? targets.length : targets.reduce((n, e) => n + Number(selectedPaths.has(e.path)), 0)
   const partial = !all && targetCount > 0
   const toggle = () => {
-    if (disabled || parentSelected || (node.entry && critical)) return
     if (node.entry) onToggle(node.path)
     else onBatch(targets, !all)
   }
@@ -245,7 +227,7 @@ const TreeItem = memo(function TreeItem({ node, homeDir, inspectedPath, depth, s
       >
         {/* Expand/collapse chevron */}
         <button
-          aria-expanded={expanded} aria-label={node.label}
+          aria-expanded={hasChildren && expanded} aria-label={node.label}
           onClick={() => hasChildren && setExpanded((v) => !v)}
           className={[
             'w-4 h-4 flex items-center justify-center shrink-0 rounded text-zinc-500 hover:text-zinc-300 transition-colors',
@@ -257,7 +239,8 @@ const TreeItem = memo(function TreeItem({ node, homeDir, inspectedPath, depth, s
           </svg>
         </button>
 
-        <button type="button" role="checkbox" disabled={disabled || parentSelected || (!!node.entry && critical)}
+        <button type="button" role="checkbox"
+          title={checked && node.children.length ? 'Deselect this folder to choose individual items.' : undefined}
           aria-label={(node.entry ? 'Select ' : 'Select contents of ') + node.label}
           aria-checked={partial ? 'mixed' : all} onClick={toggle}
           className="tree-checkbox">
@@ -284,7 +267,6 @@ const TreeItem = memo(function TreeItem({ node, homeDir, inspectedPath, depth, s
             ].join(' ')}>
               {node.label}
             </span>
-            {critical && node.entry && <ProtectedBadge />}
             {!node.entry && <span className="text-[11px] text-zinc-400 shrink-0">{targetCount} of {targets.length} selected
               {node.label === 'Trash' && targetCount > 0 && <span className="text-amber-300"> · Permanent</span>}</span>}
             {node.entry && <Info size={13} className="shrink-0 text-zinc-500" />}
@@ -297,7 +279,7 @@ const TreeItem = memo(function TreeItem({ node, homeDir, inspectedPath, depth, s
       </div>
 
       {expanded && hasChildren && node.children.map((child) => (
-        <TreeItem homeDir={homeDir}
+        <TreeItem
           key={child.path}
           node={child}
           inspectedPath={inspectedPath}
@@ -307,13 +289,10 @@ const TreeItem = memo(function TreeItem({ node, homeDir, inspectedPath, depth, s
           onBatch={onBatch}
           onInfo={onInfo}
           onRevealInFinder={onRevealInFinder}
-          parentSelected={checked || undefined}
-          disabled={disabled}
         />
       ))}
 
       {ctx && <ItemCtxMenu x={ctx.x} y={ctx.y}
-        canSelect={!disabled && !parentSelected && (!node.entry || !critical)}
         isSelected={all} onToggle={toggle}
         onInfo={node.entry ? () => onInfo(node.entry!) : undefined}
         onReveal={() => onRevealInFinder(node.path)}
@@ -326,20 +305,17 @@ const TreeItem = memo(function TreeItem({ node, homeDir, inspectedPath, depth, s
 // ─── Leftover row ─────────────────────────────────────────────────────────────
 
 interface LeftoverRowProps {
-  homeDir: string | null
   inspectedPath?: string
   item: AppLeftover
   checked: boolean
   onToggle: () => void
   onReveal: () => void
   onInfo: (entry: DiskEntry) => void
-  disabled?: boolean
 }
 
-function LeftoverRow({ item, homeDir, inspectedPath, checked, onToggle, onReveal, onInfo, disabled }: LeftoverRowProps) {
+function LeftoverRow({ item, inspectedPath, checked, onToggle, onReveal, onInfo }: LeftoverRowProps) {
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null)
   const isDir = item.artifacts[0]?.isDir ?? true
-  const critical = isCriticalPath(item.path, homeDir)
 
   // Construct a DiskEntry so the InfoPanel can display AI analysis for leftovers
   const asDiskEntry: DiskEntry = {
@@ -359,16 +335,14 @@ function LeftoverRow({ item, homeDir, inspectedPath, checked, onToggle, onReveal
         <button
           type="button"
           onClick={onToggle}
-          disabled={disabled} role="checkbox" aria-checked={checked}
+          role="checkbox" aria-checked={checked}
           aria-label={`${checked ? 'Deselect' : 'Select'} ${item.name}`}
           className={[
             'w-4 h-4 rounded border shrink-0 flex items-center justify-center transition-colors',
-            disabled
-              ? 'border-zinc-700 bg-transparent opacity-40 cursor-not-allowed'
-              : checked ? 'bg-blue-600 border-blue-600' : 'border-zinc-600 bg-transparent'
+            checked ? 'bg-blue-600 border-blue-600' : 'border-zinc-600 bg-transparent'
           ].join(' ')}
         >
-          {!disabled && checked && (
+          {checked && (
             <svg className="w-2.5 h-2.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
             </svg>
@@ -381,15 +355,6 @@ function LeftoverRow({ item, homeDir, inspectedPath, checked, onToggle, onReveal
           <div className="flex items-center justify-between gap-1">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="text-xs font-medium text-zinc-200 truncate">{item.name}</span>
-              <span className={[
-                'rounded-full border px-1.5 py-0.5 text-[9px] uppercase tracking-wide',
-                item.confidence === 'recommended'
-                  ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                  : 'border-amber-500/25 bg-amber-500/10 text-amber-300',
-              ].join(' ')}>
-                {item.confidence === 'recommended' ? 'Recommended' : 'Review'}
-              </span>
-              {critical && <ProtectedBadge />}
             </span>
             <span className="text-[10px] text-zinc-600 tabular-nums shrink-0">{item.complete ? '' : '~'}{formatSize(item.sizeKB)}</span>
           </div>
@@ -401,7 +366,6 @@ function LeftoverRow({ item, homeDir, inspectedPath, checked, onToggle, onReveal
         <ItemCtxMenu
           x={ctx.x}
           y={ctx.y}
-          canSelect={!disabled && !critical}
           isSelected={checked}
           onToggle={() => { onToggle(); setCtx(null) }}
           onInfo={() => { onInfo(asDiskEntry); setCtx(null) }}
@@ -495,10 +459,11 @@ function SuspiciousRow({ item, checked, onToggle, onReveal, inspectedPath, onInf
 export function SmartCleanPanel({
   inspectedPath, onInspection, escapeEnabled,
   allCleanable,
-  cacheGroups,
+  cacheGroups: allCacheGroups,
   cacheDays,
   setCacheDays,
   overlapsReview,
+  protectionFor,
   systemEntries,
   downloadEntries,
   downloadsPartial,
@@ -519,7 +484,8 @@ export function SmartCleanPanel({
   onUpgrade,
   confirmedDeletedPaths,
 }: SmartCleanPanelProps) {
-  const [page, setPage] = useState<Category | null>(null)
+  const [requestedPage, setPage] = useState<Category | null>(null)
+  const page = isPremium ? requestedPage : null
   const [visited, setVisited] = useState<Set<Category>>(new Set())
   const back = useRef<HTMLButtonElement>(null)
   const open = (id: Category) => {
@@ -532,8 +498,10 @@ export function SmartCleanPanel({
     setPage(null)
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-category="' + page + '"]')?.focus())
   }, [page])
-  const manual = useMemo(() => cacheGroups.flatMap(g => g.items), [cacheGroups])
-  const selectableCaches = useMemo(() => manual.filter(item => !item.blocked).map(item => item.entry), [manual])
+  // Info and selection invalidation need the original reasons for exclusions.
+  const manual = useMemo(() => allCacheGroups.flatMap(g => g.items), [allCacheGroups])
+  const cacheGroups = useMemo(() => selectableCacheGroups(allCacheGroups), [allCacheGroups])
+  const selectableCaches = useMemo(() => cacheGroups.flatMap(g => g.items.map(item => item.entry)), [cacheGroups])
 
   const [idleDays, setIdleDays] = useState(initialDraft?.idleDays ?? DEFAULT_IDLE_DAYS)
 
@@ -597,20 +565,28 @@ export function SmartCleanPanel({
 
   // App leftovers
   const [foundLeftovers, setLeftovers] = useState<AppLeftover[]>([])
-  const leftovers = useMemo(() => {
-    const recommended = (item: AppLeftover) => item.confidence === 'recommended' && !isCriticalPath(item.path, homeDir)
-    return foundLeftovers.filter(item => !overlapsReview(item.path))
-      .sort((a, b) => Number(recommended(b)) - Number(recommended(a)) || bySize(a, b))
-  }, [foundLeftovers, overlapsReview, homeDir])
+  const leftovers = useMemo(() => selectableLeftovers(foundLeftovers, overlapsReview, confirmedDeletedPaths),
+    [foundLeftovers, overlapsReview, confirmedDeletedPaths])
   const [leftoversLoading, setLeftoversLoading] = useState(true)
   const [leftoversIncomplete, setLeftoversIncomplete] = useState(false)
-  const [selectedLeftovers, setSelectedLeftovers] = useState<Set<string>>(new Set())
+  const [selectedLeftovers, setSelectedLeftovers] = useState(() => initialDraft?.leftovers ?? new Set<string>())
   // Security findings are deliberately opt-in and never auto-selected.
   const [selectedSuspicious, setSelectedSuspicious] = useState(() => initialDraft?.suspicious ?? new Set<string>())
 
+  const visibleSuspicious = useMemo(
+    () => suspiciousFindings.filter(f => !confirmedDeletedPaths.has(f.path) && !protectionFor(f.path)).sort(bySize),
+    [suspiciousFindings, confirmedDeletedPaths, protectionFor],
+  )
+  const chosenLeftovers = useMemo(() => leftovers.filter(l => selectedLeftovers.has(l.path)), [leftovers, selectedLeftovers])
+  const chosenFindings = useMemo(() => visibleSuspicious.filter(f => selectedSuspicious.has(f.path)), [visibleSuspicious, selectedSuspicious])
+
   const close = useCallback(() => {
-    onClose({ downloads: report, automatic: automatic.current, scan: selectedScanPaths, leftovers: selectedLeftovers, suspicious: selectedSuspicious, idleDays })
-  }, [onClose, report, selectedScanPaths, selectedLeftovers, selectedSuspicious, idleDays])
+    onClose({
+      downloads: report, automatic: automatic.current, scan: selectedScanPaths, idleDays,
+      leftovers: leftoversLoading ? selectedLeftovers : new Set(chosenLeftovers.map(l => l.path)),
+      suspicious: new Set(chosenFindings.map(f => f.path)),
+    })
+  }, [onClose, report, selectedScanPaths, idleDays, leftoversLoading, selectedLeftovers, chosenLeftovers, chosenFindings])
 
   useEffect(() => {
     if (securityAnalysis === null) setSelectedSuspicious(new Set())
@@ -631,7 +607,6 @@ export function SmartCleanPanel({
   // Strip confirmed-deleted paths from all selections as deletions happen live
   useEffect(() => {
     if (confirmedDeletedPaths.size === 0) return
-    setLeftovers(prev => prev.filter(l => !confirmedDeletedPaths.has(l.path)))
     setSelectedLeftovers(prev => {
       const next = new Set(prev)
       for (const p of confirmedDeletedPaths) next.delete(p)
@@ -649,11 +624,6 @@ export function SmartCleanPanel({
     })
   }, [confirmedDeletedPaths])
 
-  const visibleSuspicious = useMemo(
-    () => suspiciousFindings.filter((finding) => !confirmedDeletedPaths.has(finding.path)).sort(bySize),
-    [suspiciousFindings, confirmedDeletedPaths],
-  )
-
   // Fetch leftovers on mount
   useEffect(() => {
     let acceptResult = true
@@ -668,20 +638,8 @@ export function SmartCleanPanel({
     window.electronAPI.findAppLeftovers()
       .then((result) => {
         if (!acceptResult) return
-        const items = result.groups
         setLeftoversIncomplete(!result.complete)
-        const filteredItems = items.filter((item) => !confirmedDeletedPaths.has(item.path))
-        setLeftovers(filteredItems)
-        if (!initialDraft) {
-          // First open this session — start with nothing selected (user opts in)
-          setSelectedLeftovers(new Set())
-        } else {
-          // Restore previous selection, keeping only paths that still exist
-          const existing = new Set(filteredItems
-            .filter((item) => item.confidence === 'recommended')
-            .map((item) => item.path))
-          setSelectedLeftovers(new Set([...initialDraft.leftovers].filter((p) => existing.has(p))))
-        }
+        setLeftovers(result.groups)
       })
       .catch(() => {
         if (!acceptResult) return
@@ -697,8 +655,7 @@ export function SmartCleanPanel({
       acceptResult = false
       window.clearTimeout(timeout)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []) // intentionally run once on mount; initialDraft captured at open time
+  }, [])
 
   const projects = useMemo(() => reviewProjects(projectGroups, idleDays), [projectGroups, idleDays])
   const selectedDevCount = useMemo(() => devEntries.reduce(
@@ -784,10 +741,6 @@ export function SmartCleanPanel({
     () => [...systemEntries, ...systemChildEntries, ...devEntries, ...selectableCaches, ...downloadOptions],
     [systemEntries, systemChildEntries, devEntries, selectableCaches, downloadOptions]
   )
-  const selectableLeftovers = useMemo(
-    () => leftovers.filter(item => item.confidence === 'recommended' && !isCriticalPath(item.path, homeDir)),
-    [leftovers, homeDir],
-  )
 
   const standard = useMemo(() => [...systemEntries, ...systemChildEntries], [systemEntries, systemChildEntries])
   const children = useMemo(() => {
@@ -805,14 +758,8 @@ export function SmartCleanPanel({
     () => systemEntries.length > 0 && systemEntries.every(e => selectedScanPaths.has(e.path)),
     [systemEntries, selectedScanPaths]
   )
-  const allLeftoversSelected = useMemo(
-    () => selectableLeftovers.length > 0 && selectableLeftovers.every(l => selectedLeftovers.has(l.path)),
-    [selectableLeftovers, selectedLeftovers]
-  )
-  const allSuspiciousSelected = useMemo(
-    () => visibleSuspicious.length > 0 && visibleSuspicious.every((finding) => selectedSuspicious.has(finding.path)),
-    [visibleSuspicious, selectedSuspicious],
-  )
+  const allLeftoversSelected = leftovers.length > 0 && chosenLeftovers.length === leftovers.length
+  const allSuspiciousSelected = visibleSuspicious.length > 0 && chosenFindings.length === visibleSuspicious.length
 
   const toggleScanEntry = useCallback((p: string) => {
     automatic.current.delete(p)
@@ -871,10 +818,9 @@ export function SmartCleanPanel({
   // Calculate the footer and the review dialog from the same set of actual paths.
   const reviewEntries = useMemo(() => {
     const scan = treeEntries.filter(e => selectedScanPaths.has(e.path))
-    const artifacts = selectableLeftovers.filter(l => selectedLeftovers.has(l.path)).flatMap(l => l.artifacts)
-    const findings = visibleSuspicious.filter(f => selectedSuspicious.has(f.path))
-    return collapseOverlappingEntries([...scan, ...artifacts, ...findings])
-  }, [treeEntries, selectedScanPaths, selectableLeftovers, selectedLeftovers, visibleSuspicious, selectedSuspicious])
+    const artifacts = chosenLeftovers.flatMap(l => l.artifacts)
+    return collapseOverlappingEntries([...scan, ...artifacts, ...chosenFindings])
+  }, [treeEntries, selectedScanPaths, chosenLeftovers, chosenFindings])
   const totalSelectedKB = reviewEntries.reduce((sum, entry) => sum + entry.sizeKB, 0)
   const included = useMemo(() => new Set(reviewEntries.map(e => normalizeUiPath(e.path))), [reviewEntries])
 
@@ -892,7 +838,6 @@ export function SmartCleanPanel({
     const blocked = !isPremium ? 'Smart Clean is in preview mode.'
       : parent ? 'Already included with a selected folder.'
       : !category ? 'This item is outside Smart Clean.'
-      : leftover && leftover.confidence !== 'recommended' ? 'Check this leftover manually.'
       : cache?.blocked
     const detail = download ? downloadHint(download).detail : leftover?.location ?? finding?.summary
     return {
@@ -914,25 +859,23 @@ export function SmartCleanPanel({
     const size = (items: { sizeKB: number }[]) => items.reduce((sum, e) => sum + e.sizeKB, 0)
     if (systemEntries.length) result.push({ id: 'standard', priority: 'suggested', amount: size(systemEntries),
       description: standardSummary(systemEntries, homeDir), selected: count(standard) })
-    if (manual.length) result.push({ id: 'caches', priority: cacheGroups[0].priority, amount: size(cacheGroups),
+    if (cacheGroups.length) result.push({ id: 'caches', priority: cacheGroups[0].priority, amount: size(cacheGroups),
       description: plural(cacheGroups.length, 'group'), selected: count(selectableCaches) })
     if (projects.length) result.push({ id: 'projects', priority: projects[0].priority, amount: size(projects),
       description: plural(devEntries.length, 'folder'), selected: selectedDevCount })
-    if (downloadEntries.length) result.push({ id: 'downloads', priority: 'check', amount: downloadOptions.length ? size(downloadOptions) : undefined,
-      description: checking ? 'Checking locally…' : failed ? 'Couldn’t check' : !report ? 'Check duplicates & installers'
-        : downloadOptions.length ? plural(downloadOptions.length, 'file') + ' to review'
-        : report.limited || downloadsPartial ? 'Partial check' : 'Nothing suggested', selected: count(downloadOptions) })
-    result.push({ id: 'leftovers', priority: selectableLeftovers.length ? 'suggested' : 'check', amount: leftovers.length ? size(leftovers) : undefined,
-      description: leftoversLoading ? 'Checking for leftovers…' : leftoversIncomplete ? 'Partial results'
-        : leftovers.length ? plural(leftovers.length, 'app') : 'None found', selected: selectedLeftovers.size })
-    result.push({ id: 'security', priority: 'check', amount: isPremium && visibleSuspicious.length ? size(visibleSuspicious) : undefined,
-      description: !isPremium ? 'Premium' : securityAnalysis === 'disabled' ? 'Scan required'
-        : securityAnalysis === null ? 'Checking…' : securityAnalysis === 'partial' ? 'Partial results'
-        : visibleSuspicious.length ? plural(visibleSuspicious.length, 'finding') : 'No findings',
-      selected: selectedSuspicious.size })
+    // Downloads can start a local check even before it has any results.
+    if (downloadEntries.length && (!report || checking || downloadOptions.length)) {
+      result.push({ id: 'downloads', priority: 'check', amount: downloadOptions.length ? size(downloadOptions) : undefined,
+        description: checking ? 'Checking locally…' : failed ? 'Try checking again' : !report ? 'Check duplicates & installers'
+          : plural(downloadOptions.length, 'file') + ' to review', selected: count(downloadOptions) })
+    }
+    if (leftovers.length) result.push({ id: 'leftovers', priority: 'suggested', amount: size(leftovers),
+      description: plural(leftovers.length, 'app'), selected: chosenLeftovers.length })
+    if (isPremium && visibleSuspicious.length) result.push({ id: 'security', priority: 'check', amount: size(visibleSuspicious),
+      description: plural(visibleSuspicious.length, 'finding'), selected: chosenFindings.length })
     return result.sort(byAmount)
-  }, [homeDir, downloadEntries, downloadsPartial, downloadOptions, report, checking, failed, systemEntries, standard, manual, cacheGroups, selectableCaches, projects, devEntries, selectedDevCount, leftovers, selectableLeftovers,
-    leftoversLoading, leftoversIncomplete, selectedLeftovers, isPremium, securityAnalysis, visibleSuspicious, selectedSuspicious, included])
+  }, [homeDir, downloadEntries, downloadOptions, report, checking, failed, systemEntries, standard, cacheGroups,
+    selectableCaches, projects, devEntries, selectedDevCount, leftovers, chosenLeftovers, isPremium, visibleSuspicious, chosenFindings, included])
 
   const clearAll = () => {
     automatic.current.clear()
@@ -960,18 +903,19 @@ export function SmartCleanPanel({
         onClick={close}><X size={17} /></button>
     </header>
     <div className="panel-page scrollbar-dark" hidden={!!page}>
-      <CleanOverview rows={rows} open={open} premium={isPremium} />
+      {rows.length ? <CleanOverview rows={rows} open={isPremium ? open : onUpgrade} premium={isPremium} />
+        : <p role="status" className="category-note">{leftoversLoading ? 'Checking for app leftovers…' : 'No items available to clean.'}</p>}
     </div>
-    {visited.has('downloads') && <div className="panel-page scrollbar-dark" hidden={page !== 'downloads'}>
+    {isPremium && visited.has('downloads') && <div className="panel-page scrollbar-dark" hidden={page !== 'downloads'}>
       <Downloads rows={downloadRows} limited={report?.limited || downloadsPartial} checking={checking} failed={failed}
-        onCheck={checkDownloads} selected={selectedScanPaths} disabled={!isPremium} inspectedPath={inspectedPath}
+        onCheck={checkDownloads} selected={selectedScanPaths} inspectedPath={inspectedPath}
         onToggle={toggleScanEntry} onInfo={onInfo} onReveal={onRevealInFinder} />
     </div>}
-    {visited.has('projects') && <div className="panel-page scrollbar-dark" hidden={page !== 'projects'}>
+    {isPremium && visited.has('projects') && <div className="panel-page scrollbar-dark" hidden={page !== 'projects'}>
       <SectionBlock title={plural(devEntries.length, 'project package folder')}
         selectLabel={selectedDevCount > 0 ? 'Deselect ' + selectedDevCount : undefined}
-        onSelect={isPremium ? () => setProjectSelection(devEntries, false) : undefined}>
-        <DeveloperProjects projects={projects} days={idleDays} disabled={!isPremium} inspectedPath={inspectedPath}
+        onSelect={() => setProjectSelection(devEntries, false)}>
+        <DeveloperProjects projects={projects} days={idleDays} inspectedPath={inspectedPath}
           selected={selectedScanPaths} onToggle={toggleScanEntry} onCaches={setProjectSelection}
           onDays={days => {
             if (days > idleDays) {
@@ -983,138 +927,58 @@ export function SmartCleanPanel({
           onInfo={onInfo} onReveal={onRevealInFinder} />
       </SectionBlock>
     </div>}
-    {visited.has('caches') && <div className="panel-page scrollbar-dark" hidden={page !== 'caches'}>
-      <SectionBlock title={plural(cacheGroups.length, 'group') + ' · ' + plural(manual.length, 'item')}
-        selectLabel={selectableCaches.some(e => selectedScanPaths.has(e.path)) ? 'Deselect caches' : undefined}
-        onSelect={isPremium ? () => setProjectSelection(selectableCaches, false) : undefined}>
-        <BuildCacheGroups groups={cacheGroups} selected={selectedScanPaths} disabled={!isPremium}
-          days={cacheDays} setDays={setCacheDays}
-          inspectedPath={inspectedPath} onToggle={toggleScanEntry}
-          onInfo={onInfo} onReveal={onRevealInFinder} />
-      </SectionBlock>
+    {isPremium && visited.has('caches') && <div className="panel-page scrollbar-dark" hidden={page !== 'caches'}>
+      {!cacheGroups.length ? <p role="status" className="category-note">No caches available to clean.</p> :
+        <SectionBlock title={plural(cacheGroups.length, 'group') + ' · ' + plural(selectableCaches.length, 'item')}
+          selectLabel={selectableCaches.some(e => selectedScanPaths.has(e.path)) ? 'Deselect caches' : undefined}
+          onSelect={() => setProjectSelection(selectableCaches, false)}>
+          <BuildCacheGroups groups={cacheGroups} selected={selectedScanPaths}
+            days={cacheDays} setDays={setCacheDays}
+            inspectedPath={inspectedPath} onToggle={toggleScanEntry}
+            onInfo={onInfo} onReveal={onRevealInFinder} />
+        </SectionBlock>}
     </div>}
-    {visited.has('standard') && <div className="panel-page scrollbar-dark" hidden={page !== 'standard'}>
+    {isPremium && visited.has('standard') && <div className="panel-page scrollbar-dark" hidden={page !== 'standard'}>
       <SectionBlock title={plural(systemEntries.length, 'item') + ' found'}
-        selectLabel={isPremium ? (allSystemSelected ? 'Deselect' : 'Select all') : undefined}
-        onSelect={isPremium ? () => toggleGroup(systemEntries, !allSystemSelected) : undefined}>
-        {systemTree.map(node => <TreeItem homeDir={homeDir} key={node.path} node={node} depth={0} selectedPaths={selectedScanPaths}
+        selectLabel={allSystemSelected ? 'Deselect' : 'Select all'}
+        onSelect={() => toggleGroup(systemEntries, !allSystemSelected)}>
+        {systemTree.map(node => <TreeItem key={node.path} node={node} depth={0} selectedPaths={selectedScanPaths}
           inspectedPath={inspectedPath} onToggle={toggleScanEntry} onBatch={toggleGroup} onInfo={onInfo}
-          onRevealInFinder={onRevealInFinder} disabled={!isPremium} />)}
+          onRevealInFinder={onRevealInFinder} />)}
       </SectionBlock>
     </div>}
-    {visited.has('security') && <div className="panel-page scrollbar-dark" hidden={page !== 'security'}>
+    {isPremium && visited.has('security') && <div className="panel-page scrollbar-dark" hidden={page !== 'security'}>
+      {!visibleSuspicious.length ? <p role="status" className="category-note">No items available for review.</p> :
         <SectionBlock title="Startup items & unusual files"
-          selectLabel={isPremium && visibleSuspicious.length > 0 ? (allSuspiciousSelected ? 'Deselect' : 'Select all') : undefined}
-          onSelect={isPremium && visibleSuspicious.length > 0 ? () => {
-            if (allSuspiciousSelected) setSelectedSuspicious(new Set())
-            else setSelectedSuspicious(new Set(visibleSuspicious.map((finding) => finding.path)))
-          } : undefined}
-        >
-          {!isPremium ? (
-            <div className="mx-3 my-2 rounded-lg border border-violet-400/15 bg-violet-500/[0.06] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.035)]">
-              <div className="flex items-start gap-2.5">
-                <svg className="mt-0.5 h-4 w-4 shrink-0 text-violet-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M8 11V8a4 4 0 118 0v3m-9 0h10a1 1 0 011 1v7a1 1 0 01-1 1H7a1 1 0 01-1-1v-7a1 1 0 011-1z" />
-                </svg>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-medium text-zinc-200">Premium · Check startup items</div>
-                  <p className="mt-1 text-[10px] leading-relaxed text-zinc-500">
-                    Check what starts automatically and spot programs that look like documents. Nerion runs this check on your device.
-                  </p>
-                  <p className="mt-1 text-[10px] leading-relaxed text-zinc-600">
-                    This check can miss threats. Keep using your antivirus software.
-                  </p>
-                  <button onClick={onUpgrade} className="mt-2 text-[10px] font-medium text-violet-300 hover:text-violet-200 transition-colors">
-                    Unlock Security Review
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="mx-3 mb-1 mt-1.5 rounded-md border border-white/[0.05] bg-white/[0.025] px-2.5 py-2 text-[10px] leading-relaxed text-zinc-600">
-                These items may be harmless. Nerion leaves them unchecked for you to review.
-              </div>
-              {securityAnalysis === 'partial' && (
-                <div className="mx-3 mb-1 rounded-md border border-amber-500/20 bg-amber-500/[0.08] px-2.5 py-2 text-[10px] leading-relaxed text-amber-300/80">
-                  Nerion couldn’t read some folders or startup items. This list may be incomplete.
-                </div>
-              )}
-              {visibleSuspicious.length > 0 ? (
-                visibleSuspicious.map((finding) => (
-                  <SuspiciousRow
-                    key={finding.id}
-                    item={finding} inspectedPath={inspectedPath} onInfo={onInfo}
-                    checked={selectedSuspicious.has(finding.path)}
-                    onToggle={() => toggleSuspicious(finding.path)}
-                    onReveal={() => onRevealInFinder(finding.path)}
-                  />
-                ))
-              ) : (
-                <div className="px-3 py-2 text-xs text-zinc-700">
-                  {securityAnalysis === 'disabled'
-                    ? 'Scan again to check for unusual files and startup items.'
-                    : securityAnalysis === null
-                    ? 'Checking for unusual files and startup items…'
-                    : 'Nerion didn’t find anything unusual in the files and startup items it checked.'}
-                </div>
-              )}
-              {visibleSuspicious.some((finding) => finding.category === 'background-item') && (
-                <div className="mx-3 my-2 text-[9px] leading-relaxed text-zinc-700">
-                  Removing a startup item prevents future starts. It won’t stop a program that’s already running.
-                </div>
-              )}
-            </>
+          selectLabel={allSuspiciousSelected ? 'Deselect' : 'Select all'}
+          onSelect={() => setSelectedSuspicious(new Set(allSuspiciousSelected ? [] : visibleSuspicious.map(f => f.path)))}>
+          <p className="category-note">These items may be harmless. Nerion leaves them unchecked for you to review.</p>
+          {securityAnalysis === 'partial' && <p className="category-note">Nerion couldn’t read some folders or startup items.</p>}
+          {visibleSuspicious.map(finding => (
+            <SuspiciousRow key={finding.id} item={finding} inspectedPath={inspectedPath} onInfo={onInfo}
+              checked={selectedSuspicious.has(finding.path)}
+              onToggle={() => toggleSuspicious(finding.path)}
+              onReveal={() => onRevealInFinder(finding.path)} />
+          ))}
+          {visibleSuspicious.some(finding => finding.category === 'background-item') && (
+            <p className="category-note">Removing a startup item prevents future starts. It won’t stop a program that’s already running.</p>
           )}
-        </SectionBlock>
-
+        </SectionBlock>}
     </div>}
-    {visited.has('leftovers') && <div className="panel-page scrollbar-dark" hidden={page !== 'leftovers'}>
+    {isPremium && visited.has('leftovers') && <div className="panel-page scrollbar-dark" hidden={page !== 'leftovers'}>
+      {!leftovers.length ? <p role="status" className="category-note">No leftovers available to clean.</p> :
         <SectionBlock title="Data from removed apps"
-          selectLabel={isPremium && !leftoversLoading && selectableLeftovers.length > 0 ? (allLeftoversSelected ? 'Deselect' : 'Select recommended') : undefined}
-          onSelect={isPremium && !leftoversLoading && selectableLeftovers.length > 0 ? () => {
-            if (allLeftoversSelected) setSelectedLeftovers(new Set())
-            else setSelectedLeftovers(new Set(selectableLeftovers.map((l) => l.path)))
-          } : undefined}
-        >
-          {leftoversLoading ? (
-            <div className="flex items-center gap-2 px-3 py-3 text-xs text-zinc-600">
-              <div className="w-3 h-3 rounded-full border border-transparent border-t-zinc-500 animate-spin shrink-0" />
-              Scanning for app leftovers…
-            </div>
-          ) : leftovers.length === 0 ? (
-            <div className={[
-              'mx-3 mb-1 rounded-md px-2.5 py-2 text-[10px] leading-relaxed',
-              leftoversIncomplete
-                ? 'border border-amber-500/20 bg-amber-500/[0.08] text-amber-300/80'
-                : 'text-zinc-700',
-            ].join(' ')}>
-              {leftoversIncomplete
-                ? 'Nerion couldn’t finish checking for files left behind by apps.'
-                : 'No leftover data found.'}
-            </div>
-          ) : (
-            <>
-              {leftoversIncomplete && (
-                <div className="mx-3 mb-1 rounded-md border border-amber-500/20 bg-amber-500/[0.08] px-2.5 py-2 text-[10px] leading-relaxed text-amber-300/80">
-                  Nerion couldn’t read some protected folders. This list may be incomplete.
-                </div>
-              )}
-              {leftovers.map((item) => (
-                <LeftoverRow homeDir={homeDir}
-                  key={item.id}
-                  inspectedPath={inspectedPath}
-                  item={item}
-                  checked={selectedLeftovers.has(item.path)}
-                  onToggle={() => toggleLeftover(item.path)}
-                  onReveal={() => window.electronAPI.revealInFileManager(item.path)}
-                  onInfo={onInfo}
-                  disabled={!isPremium || item.confidence !== 'recommended' || isCriticalPath(item.path, homeDir)}
-                />
-              ))}
-            </>
-          )}
-        </SectionBlock>
+          selectLabel={allLeftoversSelected ? 'Deselect' : 'Select all'}
+          onSelect={() => setSelectedLeftovers(new Set(allLeftoversSelected ? [] : leftovers.map(l => l.path)))}>
+          {leftoversIncomplete && <p className="category-note">Nerion couldn’t read some protected folders.</p>}
+          {leftovers.map(item => (
+            <LeftoverRow key={item.id} inspectedPath={inspectedPath} item={item}
+              checked={selectedLeftovers.has(item.path)}
+              onToggle={() => toggleLeftover(item.path)}
+              onReveal={() => onRevealInFinder(item.path)}
+              onInfo={onInfo} />
+          ))}
+        </SectionBlock>}
     </div>}
     <footer className="inspector-foot">
       {isPremium ? <>
@@ -1129,8 +993,7 @@ export function SmartCleanPanel({
           {reviewEntries.length > 0 && <button type="button" className="clear-all" onClick={clearAll}>Deselect all</button>}
           <button type="button" className="panel-action primary" disabled={!reviewEntries.length}
             onClick={() => onReview(smartReview(reviewEntries, automatic.current, homeDir, projects, cacheGroups,
-              selectableLeftovers.filter(l => selectedLeftovers.has(l.path)),
-              visibleSuspicious.filter(f => selectedSuspicious.has(f.path)), report?.findings))}>Review <ArrowRight size={15} /></button>
+              chosenLeftovers, chosenFindings, report?.findings))}>Review <ArrowRight size={15} /></button>
         </div>
       </> : <button type="button" onClick={onUpgrade} className="panel-action primary">
         Unlock Smart Clean <ArrowRight size={15} />

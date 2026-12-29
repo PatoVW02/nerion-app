@@ -237,11 +237,25 @@ export function reviewCaches(groups: CacheGroup[], days: number, now = Date.now(
   return result.sort((a, b) => byPriority(a.priority, b.priority) || bySize(a, b))
 }
 
+// Keep the complete activity history and advice for Info. Removing a blocked
+// item before reviewing the group could make its other caches look inactive.
+export function selectableCacheGroups(reviews: CacheReview[]): CacheReview[] {
+  // All cache candidates are nonempty. Reuse an already filtered list when searching.
+  if (reviews.every(group => group.availableKB === group.sizeKB)) return reviews
+  return reviews.flatMap(group => {
+    const items = group.items.filter(item => !item.blocked)
+    if (!items.length) return []
+    if (items.length === group.items.length) return [group]
+    // The suggested and shared breakdowns already exclude blocked items.
+    return [{ ...group, items, sizeKB: group.availableKB, priority: items[0].advice.tone }]
+  }).sort((a, b) => byPriority(a.priority, b.priority) || bySize(a, b))
+}
+
 // Use the same set for matching, measuring and drawing each row. Keep the full
 // review alongside it so an item's safety checks survive a change of filter.
 export function visibleCacheGroups(reviews: CacheReview[], filter: string, query: string, selected: ReadonlySet<string>) {
   const term = query.trim().toLowerCase()
-  return reviews.flatMap(group => {
+  return selectableCacheGroups(reviews).flatMap(group => {
     let items: ReviewedCacheItem[]
     switch (filter) {
       case 'selected': items = group.items.filter(i => !i.blocked && selected.has(i.entry.path)); break

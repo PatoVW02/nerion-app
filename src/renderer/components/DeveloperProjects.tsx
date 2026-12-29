@@ -11,15 +11,14 @@ interface Props {
   days: number
   onDays: (days: number) => void
   selected: ReadonlySet<string>
-  disabled: boolean
   onToggle: (path: string) => void
   onCaches: (entries: DiskEntry[], select: boolean) => void
   onInfo: (entry: DiskEntry) => void
   onReveal: (path: string) => void
 }
 
-const DependencyRow = memo(function DependencyRow({ item, root, recent, inspected, checked, onToggle, onInfo, disabled, onReveal }:
-  Pick<Props, 'onToggle' | 'onInfo' | 'disabled' | 'onReveal'> & {
+const DependencyRow = memo(function DependencyRow({ item, root, recent, inspected, checked, onToggle, onInfo, onReveal }:
+  Pick<Props, 'onToggle' | 'onInfo' | 'onReveal'> & {
     item: DependencyItem; recent: boolean; root: string | null; inspected: boolean; checked: boolean
   }) {
   const { entry, reason, kind } = item
@@ -28,7 +27,7 @@ const DependencyRow = memo(function DependencyRow({ item, root, recent, inspecte
   return <div className="dependency-row border-t border-white/[0.06] py-2" data-inspected={inspected}>
     <div className="flex min-w-0 items-start gap-2">
       <div className="flex min-w-0 flex-1 items-start gap-2">
-        <input type="checkbox" disabled={disabled} className="mt-0.5 shrink-0 accent-blue-500"
+        <input type="checkbox" className="mt-0.5 shrink-0 accent-blue-500"
           aria-label={'Select ' + path} checked={checked} onChange={() => onToggle(path)} />
         <button type="button" title={path} onClick={() => onInfo(entry)}
           className="min-w-0 break-all text-left text-xs text-zinc-200 hover:text-blue-300">{relative}</button>
@@ -72,13 +71,13 @@ function Project({ project: p, open, toggle, ...props }: Props & { project: Proj
         {p.cacheKB > 0 && <p>{formatSize(p.cacheKB)} can be rebuilt</p>}
         {p.reinstallKB > 0 && <p>{formatSize(p.reinstallKB)} needs reinstalling</p>}
       </details>
-      {p.cacheKB > 0 && !props.disabled && <button className={link + ' mb-2'}
+      {p.cacheKB > 0 && <button className={link + ' mb-2'}
         onClick={() => props.onCaches(p.caches, !allCaches)}>
         {allCaches ? 'Deselect' : 'Select'} {plural(p.caches.length, 'Python cache')} · {formatSize(p.cacheKB)}
       </button>}
       {p.items.map(item => <DependencyRow key={item.entry.path} item={item} root={p.root} recent={active}
         checked={props.selected.has(item.entry.path)} inspected={props.inspectedPath === item.entry.path}
-        disabled={props.disabled} onToggle={props.onToggle} onInfo={props.onInfo} onReveal={props.onReveal} />)}
+        onToggle={props.onToggle} onInfo={props.onInfo} onReveal={props.onReveal} />)}
     </div>}
   </div>
 }

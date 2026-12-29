@@ -7,6 +7,9 @@ import { byAmount } from '../utils/cleanup-order'
 import { categories, CleanOverview, type CategoryRow } from './CleanOverview'
 import { smartReview } from '../utils/cleanup-review'
 import { BuildCacheGroups, CacheRow } from './BuildCacheGroups'
+import { MapItem, type MapActions } from './MapItems'
+import { selectedAncestors } from '../utils/deletion-selection'
+import { SmartCleanPanel } from './SmartCleanPanel'
 import { DeveloperProjects } from './DeveloperProjects'
 import { Downloads } from './Downloads'
 import { InfoPanel } from './InfoPanel'
@@ -29,12 +32,39 @@ function gradle(item: CacheItem, days = 90, now = Date.now()) {
   return reviewCaches([{ id: 'gradle', type: 'tool', name: 'Gradle', items: [item],
     availableKB: item.blocked ? 0 : item.entry.sizeKB, sizeKB: item.entry.sizeKB, cacheDate: item.changed ?? null }], days, now)
 }
-const actions = { selected: new Set<string>(), disabled: false, onToggle: noop, onReveal: noop, onInfo: noop }
+const actions = { selected: new Set<string>(), onToggle: noop, onReveal: noop, onInfo: noop }
 const info = {
   entry, homeDir, protection: null, settingsOpen: false, scanComplete: true,
   paired: false, escapeEnabled: true, isSelected: false, isPremium: false,
   onClose: noop, onToggleSelect: noop, onUpgrade: noop,
 }
+
+describe('Storage map selections', () => {
+  beforeAll(() => { vi.stubGlobal('React', React) })
+  afterAll(() => { vi.unstubAllGlobals() })
+
+  it.each(['row', 'block'] as const)('shows the mixed state on a %s while protecting locked parents', layout => {
+    const render = (selectedPaths: Set<string>, locked = false) => {
+      const actions: MapActions = {
+        selectedPaths, partialPaths: selectedAncestors(selectedPaths), homeDir, tones: new Map(), active: null,
+        onNavigate: noop, onInfo: noop, onContextMenu: noop, onToggleSelect: noop, highlight: noop,
+        protectionFor: () => locked ? { kind: 'locked', title: 'Locked', reason: 'Protected' } : null,
+      }
+      return renderToStaticMarkup(createElement(MapItem, { layout, entry, actions }))
+    }
+    const child = entry.path + '/log'
+    const partial = render(new Set([child]))
+    expect(partial).toContain('aria-pressed="mixed"')
+    expect(partial).toContain('lucide-minus')
+    expect(partial).not.toContain('Deselect transforms')
+    const locked = render(new Set([child]), true)
+    expect(locked).toContain('aria-pressed="mixed"')
+    expect(locked).toContain('disabled=""')
+    expect(locked).toContain('map-protected')
+    expect(render(new Set([child, entry.path]))).toContain('aria-pressed="true"')
+    expect(render(new Set([entry.path + '2/log']))).toContain('aria-pressed="false"')
+  })
+})
 
 describe('Smart Clean and Info', () => {
   beforeAll(() => {
@@ -56,6 +86,45 @@ describe('Smart Clean and Info', () => {
     expect(rows.map(row => row.id)).toEqual(['standard', 'caches', 'leftovers', 'downloads', 'projects', 'security'])
     for (const key of Object.keys(categories)) expect(html).toContain('data-category="' + key + '"')
     expect(html).not.toContain('lucide-arrow-down')
+  })
+
+  it('counts only selectable items and drops unavailable categories, even with saved choices', () => {
+    const unavailable = { ...entry, path: homeDir + '/busy-cache', sizeKB: 50000 }
+    const blocked = { ...cache, entry: unavailable, blocked: 'Build running.' }
+    const finding = { ...entry, path: homeDir + '/locked', id: 'locked', allocatedBytes: 819200,
+      category: 'background-item' as const, risk: 'review' as const, summary: '', evidence: [], targetPath: null, recommendedAction: '' }
+    const props: React.ComponentProps<typeof SmartCleanPanel> = {
+      homeDir, rootPath: homeDir, onInspection: noop, escapeEnabled: false, cacheDays: 90, setCacheDays: noop,
+      cacheGroups: gradle(blocked), overlapsReview: () => false, protectionFor: path => path === finding.path
+        ? { kind: 'locked', title: 'Locked', reason: 'Managed by macOS.' } : null,
+      systemEntries: [], devEntries: [], downloadEntries: [], downloadsPartial: false, projectGroups: [],
+      fullTree: new Map(), allCleanable: new Map(), suspiciousFindings: [finding], securityAnalysis: 'complete',
+      autoSelectDevDependencies: false, onInfo: noop, onRevealInFinder: noop, onReview: noop, isPremium: true,
+      onClose: noop, onUpgrade: noop, confirmedDeletedPaths: new Set(), initialDraft: {
+        automatic: new Set(), scan: new Set([entry.path, unavailable.path]), leftovers: new Set(),
+        suspicious: new Set([finding.path]), idleDays: 90,
+      },
+    }
+    const hidden = renderToStaticMarkup(createElement(SmartCleanPanel, props))
+    expect(hidden).not.toContain('data-category=')
+    expect(hidden).toContain('Nothing selected')
+    const mixed = reviewCaches([{ id: 'mixed', type: 'tool', name: 'Gradle', items: [blocked, cache],
+      sizeKB: 50800, availableKB: 800, cacheDate: null }], 90)
+    const groups = [...mixed, ...gradle({ ...blocked, entry: { ...unavailable, path: homeDir + '/other' } })]
+    const html = renderToStaticMarkup(createElement(SmartCleanPanel, { ...props, cacheGroups: groups }))
+    expect(html.match(/data-category=/g)).toHaveLength(1)
+    expect(html).toContain('data-category="caches"')
+    expect(html).toContain('>1 group<')
+    expect(html.match(/800 KB/g)).toHaveLength(2)
+    expect(html.match(/>1 selected</g)).toHaveLength(2)
+    const [row] = visibleCacheGroups(groups, 'all', '', props.initialDraft!.scan)
+    const open = renderToStaticMarkup(createElement(CacheRow, { ...actions, row, open: true, toggle: noop }))
+    expect(open.match(/type="checkbox"/g)).toHaveLength(1)
+    expect(open).toContain('Keep for active projects')
+    expect(open).not.toMatch(/busy-cache|excluded|disabled=/)
+    const preview = renderToStaticMarkup(createElement(SmartCleanPanel, { ...props, isPremium: false, cacheGroups: groups }))
+    expect(preview).toContain('Unlock Smart Clean')
+    expect(preview).not.toMatch(/checkbox|1 selected/)
   })
 
   it('includes every cache and project group in the first render', () => {

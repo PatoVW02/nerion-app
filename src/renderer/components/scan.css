@@ -152,8 +152,9 @@
   display: flex; align-items: center; min-width: 0;
 }
 .map-heading { justify-content: space-between; gap: 18px; padding: 6px 18px; background: var(--glass-panel); }
-.map-heading nav { flex: 1; gap: 2px; color: var(--quiet); font-size: 13px; }
-.map-heading nav span:last-child { min-width: min(38%, 146px); }
+.map-heading nav { flex: 1; gap: 2px; color: var(--quiet); font-size: 13px; overflow-x: auto; scrollbar-width: none; }
+.map-heading nav span { min-width: 62px; }
+.map-heading nav span:last-child { max-width: min(38%, 240px); flex-shrink: 0; }
 .map-heading nav button { padding: 5px 7px; min-width: 0; }
 .map-heading nav button:first-child { flex-shrink: 0; }
 .map-heading nav button:enabled:hover { background: var(--wash); color: var(--ink); }
@@ -161,7 +162,13 @@
 .map-heading nav button:first-child:disabled { opacity: .4; }
 .map-heading nav span:first-of-type button { flex-shrink: 1; }
 .map-heading nav span:first-of-type button:disabled { opacity: 1; }
-.map-heading bdi { overflow: hidden; text-overflow: ellipsis; }
+.map-heading nav bdi { overflow: hidden; text-overflow: ellipsis; }
+.path-label {
+  position: fixed; z-index: 60; pointer-events: none; width: max-content; max-width: calc(100vw - 16px);
+  color: var(--ink); background: #292b32; padding: 5px 9px; border-radius: 7px;
+  border: 1px solid #ffffff20; box-shadow: 0 3px 12px #0005;
+  font-size: 13px; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere;
+}
 .map-heading p { color: var(--quiet); font-size: 12px; }
 .map-search { margin: 10px 12px 4px; gap: 8px; padding: 0 9px; height: 32px; flex-shrink: 0;
   background: var(--wash); border: 1px solid var(--rule); border-radius: 7px; color: var(--quiet); }
