@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react'
 import { DEFAULT_IDLE_DAYS, IDLE_OPTIONS } from '../utils/project-dependencies'
 import { formatSize } from '../utils/format'
@@ -8,18 +8,17 @@ export const plural = (n: number, what: string) => n.toLocaleString() + ' ' + wh
 export const link = 'rounded text-[11px] font-medium text-blue-400 hover:text-blue-300 focus-visible:outline-blue-400'
 export const displayPath = (path: string) => path.replace(/^\/Users\/[^/]+(?=\/)/, '~')
 
+// Prefer a line break between folders without changing the copied path.
+export function PathText({ path }: { path: string }) {
+  const parts = path.split(path.startsWith('/') ? /(?<=\/)/ : /(?<=[\\/])/)
+  return <>{parts.map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</>
+}
+
 export function titleFor(p: { root?: string | null; name: string }) {
   if (p.root && /^(?:code|backend|frontend|server|client|renderer|api|web|app|ios|android)$/i.test(p.name)) {
     return p.root.split(/[\\/]/).slice(-2).join(' / ')
   }
   return p.name
-}
-
-export function More({ remaining, onClick }: { remaining: number; onClick: () => void }) {
-  if (remaining <= 0) return null
-  return <button type="button" className={link + ' py-2'} onClick={onClick}>
-    Show {Math.min(remaining, 8)} more{remaining > 8 && ' · ' + remaining.toLocaleString() + ' left'}
-  </button>
 }
 
 export function GroupTools({ name, query, setQuery, filter, options, visible, show, days, onDays, children }: {

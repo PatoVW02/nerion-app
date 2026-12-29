@@ -109,7 +109,8 @@ Notes:
   A new scan refreshes sizes. The total is measured storage, not a promise
   of space recovered.
 - **Smart Clean** lists categories, groups and files from largest to smallest.
-  Categories with no measured size come last. A size describes the items shown.
+  Open a group to scroll through every matching item, including managed
+  folders. Categories with no measured size come last. A size describes the items shown.
   The Review button only includes your selection. **Storage map** lets you
   browse manually. Open a folder to look inside, or use the info button to
   see details. Select files individually to prepare a manual review.
@@ -231,8 +232,8 @@ A suggestion requires both the owner and its caches to be inactive.
 
 Include **Development projects** and the relevant cache locations in Quick Scan,
 or Deep Scan their common parent. In **Smart Clean → Build & app caches**, choose
-an inactivity window and open **Older shared**. Expand a tool and the project
-names below an item to see the matching files and project activity.
+a tool and click **Related projects** under a cache to see all matching
+projects, files and activity together. The same list is available in **Info**.
 
 - **Keep** means a project with changes in the selected window declares the
   version or a related tool. Gradle wrappers and React Native or Hermes pins are
@@ -301,7 +302,9 @@ cannot be selected. Info explains each lock. Cleanup checks the path, file
 identity, volume, macOS protection flags and access again before each operation.
 If the Mac helper is missing or cannot finish checking, cleanup stops for that item.
 
-**Info** shows local guidance even when AI is disabled. Enable automatic explanations
+**Info** puts the path, dates and file size below the item name. **Cleanup advice**
+works even with AI off. **AI summary** gives a short description. Open **Impact
+and checks** for the full answer, file names and model. Enable automatic explanations
 in Settings or Info. Existing users must opt in once because the former setting
 only displayed a manual action. With Premium enabled, opening Info starts analysis
 after a short pause. It sends the selected path (home replaced by `~`), item

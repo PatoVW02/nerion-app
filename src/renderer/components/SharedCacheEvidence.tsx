@@ -1,7 +1,9 @@
-import { activeMatches } from '../utils/shared-cache-review'
-import type { CacheItem, CacheReview } from '../utils/cache-groups'
+import { useState } from 'react'
+import { ChevronRight } from 'lucide-react'
+import { activeMatches, type CacheEvidence } from '../utils/shared-cache-review'
+import type { CacheReview } from '../utils/cache-groups'
 import { formatSize } from '../utils/format'
-import { displayPath, link, plural, titleFor } from './CleanupGroupControls'
+import { displayPath, PathText, plural, titleFor } from './CleanupGroupControls'
 
 export function SharedSummary({ reviews, older, show, filter }: {
   reviews: CacheReview[]; older: number; show: (value: string) => void; filter: string
@@ -30,37 +32,46 @@ export function SharedSummary({ reviews, older, show, filter }: {
   </div>
 }
 
-export function ProjectEvidence({ item, group }: { item: CacheItem; group: CacheReview }) {
-  const evidence = item.evidence
-  if (!evidence) return null
-  const now = Date.now()
-  const active = activeMatches(evidence, group.days, now)
-  const first = group.reviewFirst.includes(item)
-  const linked = active.length > 0
-  const generated = group.generated.includes(item)
-  const headline = evidence.blocked ? 'Keep' : generated ? 'Review' : first ? 'Review first' : linked ? 'Keep' : evidence.matches.length ? 'Project match' : 'Manual review'
-  const detail = evidence.source ?? (evidence.kind === 'pinned' ? 'version match' : evidence.kind === 'related' ? 'possible use' : '')
-  return <div className="mt-1 pl-5 text-[11px] leading-relaxed text-zinc-400">
-    <span className={first || generated ? 'text-emerald-300' : linked ? 'text-blue-300' : 'text-amber-300'}>
-      {headline}{detail && ' · ' + detail}
-    </span>
+const projectDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
+
+// A shared cache can match hundreds of projects. Only build the list when
+// requested, then show every match directly in the panel's own scroll area.
+export function CacheDetails({ evidence, days }: { evidence: CacheEvidence; days: number }) {
+  const [open, setOpen] = useState(false)
+  if (!evidence.matches.length) return <details className="group-evidence">
+    <summary>Cache details</summary>
+    {evidence.source && <p>{evidence.source}</p>}
     <p>{evidence.reason}</p>
-    {evidence.matches.length > 0 && <details className="mt-1">
-      <summary className={link + ' cursor-pointer break-words'}>
-        {evidence.matches.slice(0, 2).map(m => m.owner.root ? titleFor(m.owner) : 'Unassigned project').join(', ')}
-        {evidence.matches.length > 2 && ' +' + (evidence.matches.length - 2)}
-      </summary>
-      <div className="mt-1 max-h-36 overflow-y-auto">
-        {evidence.matches.map(m => {
-          const changed = m.owner.changed
-          return <div key={m.file} className="mb-1 break-all">
-            <p className="text-zinc-300">{displayPath(m.file)}</p>
-            <p>{changed && changed <= now / 1000
-              ? (active.includes(m) ? 'Active' : 'Older project') + ' · changed ' + new Date(changed * 1000).toLocaleDateString()
-              : 'Last change unknown'}</p>
-          </div>
-        })}
-      </div>
-    </details>}
+  </details>
+  return <div className="related-projects">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <ChevronRight size={14} aria-hidden />Related projects
+      <span>{evidence.matches.length.toLocaleString()}</span>
+    </button>
+    {open && <ProjectList evidence={evidence} days={days} />}
   </div>
+}
+
+function ProjectList({ evidence, days }: { evidence: CacheEvidence; days: number }) {
+  const now = Date.now()
+  const active = new Set(activeMatches(evidence, days, now))
+  return <>
+    <p>{evidence.source && <>{evidence.source} · </>}{evidence.reason}</p>
+    <ul>
+      {evidence.matches.map(match => {
+        const { owner, file } = match
+        const changed = owner.changed
+        const known = changed && changed <= now / 1000
+        return <li key={file}>
+          <div>
+            <strong><bdi>{owner.root ? titleFor(owner) : 'Unknown project'}</bdi></strong>
+            <span data-active={active.has(match)}>{known
+              ? (active.has(match) ? 'Active' : 'Older') + ' · ' + projectDate.format(changed * 1000)
+              : 'Last change unknown'}</span>
+          </div>
+          <bdi title={file}><PathText path={displayPath(file)} /></bdi>
+        </li>
+      })}
+    </ul>
+  </>
 }

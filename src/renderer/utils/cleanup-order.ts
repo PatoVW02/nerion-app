@@ -1,4 +1,4 @@
-// Sort by the number the user actually sees, before taking the first page.
+// Sort by the number the user actually sees.
 // A category we haven't checked yet belongs after even a measured zero.
 export function byAmount(a: { amount?: number }, b: { amount?: number }) {
   return (b.amount ?? -1) - (a.amount ?? -1)

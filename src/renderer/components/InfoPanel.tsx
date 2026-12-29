@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Copy, File, Folder, FolderOpen, Info, LockKeyhole, Minus, Plus, X } from 'lucide-react'
 import type { Caution } from '../../shared/storage-guide'
 import { detectRuntimePlatform } from '../../shared/platform'
+import { PathText } from './CleanupGroupControls'
 import { AnalysisSection, LocalGuidance } from './ItemGuidance'
 import type { DiskEntry, ItemStats } from '../types'
 import type { Inspection } from '../utils/inspector'
@@ -72,7 +73,7 @@ function FileDetails({ entry }: { entry: DiskEntry }) {
       <button type="button" onClick={() => window.electronAPI.revealInFileManager(entry.path)
         .catch(() => setFeedback('Couldn’t reveal this item.'))}><FolderOpen size={14} />{finder}</button>
     </div>
-    <code ref={location}>{entry.path}</code>
+    <code dir="ltr" ref={location}><PathText path={entry.path} /></code>
     <span role="status">{feedback}</span>
     {stats ? <dl>
       <dt>Modified</dt><dd>{date(stats.modified)}</dd>
@@ -122,13 +123,13 @@ export function InfoPanel({ entry, protection, homeDir, scanComplete, settingsOp
             {inspection?.category && ' · ' + inspection.category}</p>
         </div>
       </div>
-      {protection ? <section className="local-guidance bg-white/5">
+      <FileDetails key={entry.path} entry={entry} />
+      {protection ? <section className="local-guidance" aria-label="Cleanup advice">
         <h3><LockKeyhole size={15} />{protection.title}</h3>
         <p>{protection.reason}</p>
       </section> : <LocalGuidance entry={entry} homeDir={homeDir} scanComplete={scanComplete}
         caution={caution} cache={cache} cacheDays={inspection?.cacheDays} detail={inspection?.detail ?? dependencyDetail} />}
       {isPremium && !settingsOpen && <AnalysisSection key={entry.path} entry={entry} scanComplete={scanComplete} caution={caution} />}
-      <FileDetails entry={entry} />
       {!isPremium && <button type="button" className="ai-summary" onClick={onUpgrade}>
         <LockKeyhole size={15} />Unlock AI analysis <ChevronRight size={15} />
       </button>}

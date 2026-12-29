@@ -1,10 +1,9 @@
-import { useState } from 'react'
 import { CheckCheck, FolderOpen, Info, LoaderCircle, RefreshCw, ShieldCheck } from 'lucide-react'
 import { DOWNLOAD_AGE_DAYS, type DownloadFinding } from '../../shared/downloads'
 import type { DiskEntry } from '../types'
 import { pathBasename } from '../utils/path'
 import { formatSize } from '../utils/format'
-import { More, plural } from './CleanupGroupControls'
+import { plural } from './CleanupGroupControls'
 
 type Row = { entry: DiskEntry; file: DownloadFinding }
 type Props = {
@@ -14,9 +13,8 @@ type Props = {
 }
 
 function DownloadList(props: Props) {
-  const [limit, setLimit] = useState(8)
   return <section className="download-section" aria-label="Downloads by size">
-    {props.rows.slice(0, limit).map(({ entry, file }) => {
+    {props.rows.map(({ entry, file }) => {
       const { path, name } = entry
       return <div className="download-row" key={path} data-inspected={props.inspectedPath === path}>
         <div>
@@ -36,7 +34,6 @@ function DownloadList(props: Props) {
           {' · Unchanged for ' + plural(file.ageDays, 'day')}</p>}
       </div>
     })}
-    <More remaining={props.rows.length - limit} onClick={() => setLimit(v => v + 8)} />
   </section>
 }
 

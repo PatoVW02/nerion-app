@@ -15,22 +15,22 @@ export function itemExplanation(item: DiskEntry, home: string | null,
   }
   if (inLocation(platform === 'macos' ? 'Trash' : 'Recycle Bin')) {
     return { kind: 'review', title: 'Already in Trash',
-      impact: 'Removing this item is permanent. Restore it first if you still need it.' }
+      impact: 'Removal is permanent. Restore this item if you need it.' }
   }
   if (inDownloads(item.path, home, platform)) {
     return { kind: 'review', title: 'Saved in Downloads',
-      impact: 'This may be your only copy. Check the contents or look for a matching copy in Smart Clean before removing it.' }
+      impact: 'This may be your only copy. Check for duplicates in Smart Clean.' }
   }
   if (inLocation('Desktop') || ['Documents', 'Pictures', 'Movies', 'Videos', 'Music'].some(folder =>
     isSameOrDescendantPath(item.path, home + '/' + folder))) {
     return { kind: 'review', title: 'Personal files',
-      impact: 'Keep anything you still use. If this folder syncs with other devices, removing a file can remove it there too.' }
+      impact: 'If this folder syncs, removing a file may also remove it on other devices.' }
   }
   if (inLocation('Logs')) return { kind: 'review', title: 'App logs',
-    impact: 'Apps record activity and errors here. Keep these files if you’re fixing a problem.' }
+    impact: 'Keep these logs if you’re fixing a problem.' }
   if (platform === 'macos' && inLocation('Caches')) return { kind: 'review', title: 'App cache',
-    impact: 'Apps store files here to load faster. Quit the app first and keep anything you need offline.' }
+    impact: 'Quit the app first. Keep files you need offline.' }
   if (platform === 'windows' && inLocation('Temp')) return { kind: 'review', title: 'Temporary files',
-    impact: 'Apps may still be using these files. Save your work and close the app before deciding.' }
+    impact: 'Save your work and close any apps using these files.' }
   return null
 }

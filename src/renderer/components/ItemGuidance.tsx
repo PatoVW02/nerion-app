@@ -1,19 +1,35 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, RefreshCw, Sparkles } from 'lucide-react'
+import { ChevronRight, Shield, Sparkles } from 'lucide-react'
 import { itemExplanation } from '../utils/item-explanation'
 import { activeMatches } from '../utils/shared-cache-review'
 import { DEFAULT_IDLE_DAYS } from '../utils/project-dependencies'
 import type { CacheItem } from '../utils/cache-groups'
-import { displayPath, plural } from './CleanupGroupControls'
+import { plural } from './CleanupGroupControls'
+import { CacheDetails } from './SharedCacheEvidence'
 import type { DiskEntry } from '../types'
 import { type AnalysisMode, type AnalysisResult } from '../../shared/analysis'
-import { storageGuide, storageLabels, withCaution, type Caution } from '../../shared/storage-guide'
+import { cautions, storageGuide, storageLabels, withCaution, type Caution, type StorageGuide } from '../../shared/storage-guide'
 
 interface Props {
   entry: DiskEntry
   homeDir: string | null
   scanComplete: boolean
   caution?: Caution
+}
+
+// Prefer a concrete reason to generic advice, without changing eligibility.
+function cleanupAdvice(guide: StorageGuide | null, caution?: Caution, cache?: CacheItem, detail?: string) {
+  if (caution) return 'Contains ' + cautions[caution] + '. Smart Clean skips this folder.'
+  if (cache?.blocked) return cache.blocked
+  if (guide?.kind === 'keep') return guide.impact
+  if (detail) return detail
+  const evidence = cache?.evidence
+  if (evidence?.fragment) return 'This Gradle download didn’t finish. Check whether a project still needs it.'
+  if (guide?.kind === 'build' || evidence?.kind === 'generated')
+    return 'Let builds finish first. The next build may take longer.'
+  if (guide?.kind === 'download') return 'Keep this for offline use. Downloading it again may require signing in.'
+  if (guide?.kind === 'dependency') return 'Check for local edits. You may need to reinstall these packages.'
+  return guide?.impact ?? 'Check the contents and make sure you can get this item back.'
 }
 
 export function LocalGuidance({ entry, homeDir, scanComplete, caution, cache, cacheDays = DEFAULT_IDLE_DAYS, detail }: Props & {
@@ -24,27 +40,37 @@ export function LocalGuidance({ entry, homeDir, scanComplete, caution, cache, ca
   const evidence = cache?.evidence
   const inUse = evidence && activeMatches(evidence, cacheDays, Date.now()).length > 0
   const kind = cache?.blocked || inUse ? 'keep' : evidence?.kind === 'unknown' ? 'review' : guide?.kind ?? 'review'
-  const rebuild = kind === 'build'
-  const Icon = rebuild ? RefreshCw : AlertTriangle
+  const label = inUse ? 'Keep for active projects' : kind === 'review' ? 'Check first'
+    : kind === 'dependency' ? 'Project packages' : storageLabels[kind]
+  const advice = cleanupAdvice(guide, caution, cache, detail)
   return (
-    <section className="local-guidance rounded-xl bg-white/[0.03] border border-white/[0.06] p-3 text-xs leading-relaxed">
-      <h3 className={rebuild ? 'text-blue-300' : 'text-amber-300'}><Icon size={15} />{inUse ? 'Keep for active projects' : storageLabels[kind]}</h3>
-      {(evidence?.source || guide?.title) && <h4>{evidence?.source ?? guide?.title}</h4>}
-      <p>{evidence?.kind === 'generated' && !evidence.fragment ? 'Wait for running builds to finish. Your next build may take longer.'
-        : guide?.impact ?? 'Check what’s inside and how to get it back before you remove it.'}</p>
-      {cache?.blocked && cache.blocked !== guide?.impact && <p className="text-amber-300">{cache.blocked}</p>}
-      {detail && <p>{detail}</p>}
-      {evidence && <>
-        {evidence.reason !== cache?.blocked && <p>{evidence.reason}</p>}
-        {evidence.matches.length > 0 && <details>
-          <summary>{plural(evidence.matches.length, 'matching project file')}</summary>
-          {evidence.matches.map(m => <p key={m.file} title={m.file}>{displayPath(m.file)}</p>)}
-        </details>}
-      </>}
-      {!scanComplete && <p className="text-amber-300">Nerion couldn’t scan everything. Some files may be missing from the total.</p>}
-      {entry.hardlinkDuplicate && <p className="text-amber-300">Another name points to the same file. Removing this one may not free up space.</p>}
+    <section className="local-guidance" aria-label="Cleanup advice">
+      <h3><Shield size={15} />Cleanup advice
+        <span data-kind={kind}>{label}</span>
+      </h3>
+      <p>{advice}</p>
+      {!scanComplete && <p className="info-warning">Scan incomplete. The size may be too low.</p>}
+      {entry.hardlinkDuplicate && <p className="info-warning">This file has another name. Removing it may free no space.</p>}
+      {evidence && <CacheDetails evidence={evidence} days={cacheDays} />}
     </section>
   )
+}
+
+export function AnalysisAnswer({ result }: { result: Extract<AnalysisResult, { ok: true }> }) {
+  const { purpose, impact, check } = result.explanation
+  const files = result.contextFiles
+  return <div className="ai-answer">
+    <p>{purpose}</p>
+    <details>
+      <summary>
+        <ChevronRight size={14} aria-hidden />Impact and checks
+        <span>{files.length ? 'Used ' + plural(files.length, 'file') : 'File details only'}</span>
+      </summary>
+      <p><strong>What could change</strong> · {impact}</p>
+      <p><strong>Check first</strong> · {check}</p>
+      <small>{files.length > 0 && <>{files.join(' · ')} · </>}{result.model}</small>
+    </details>
+  </div>
 }
 
 export function AnalysisSection({ entry, scanComplete, caution }: Omit<Props, 'homeDir'>) {
@@ -80,7 +106,7 @@ export function AnalysisSection({ entry, scanComplete, caution }: Omit<Props, 'h
         const response = await api.analyzeItem({ path, isDir, sizeKB, scanComplete, mode, caution })
         if (current) setResult(response)
       } catch {
-        if (current) setResult({ ok: false, error: 'AI couldn’t answer. You can still use Nerion’s tips above.' })
+        if (current) setResult({ ok: false, error: 'AI couldn’t answer.' })
       }
     }, 480)
     return () => {
@@ -103,7 +129,7 @@ export function AnalysisSection({ entry, scanComplete, caution }: Omit<Props, 'h
   if (!mode && !result) return null
   const cloud = mode === 'cloud'
   return <section className="auto-explanation" aria-label="AI explanation">
-    <h3><Sparkles size={15} />AI explanation <span>{cloud ? 'Nerion Cloud' : mode ? 'Local Ollama' : ''}</span></h3>
+    <h3><Sparkles size={15} />AI summary <span>{cloud ? 'Nerion Cloud' : mode ? 'Local Ollama' : ''}</span></h3>
     {mode && !enabled && <details>
       <summary>Turn on automatic explanations</summary>
       <p>When you open Info, Nerion shares the item’s location, file details and a little text from up to five project or cache files with {cloud ? 'Nerion and OpenAI' : 'Ollama on this device'}. Sensitive text may still be included. You can change the AI in Settings.</p>
@@ -117,15 +143,7 @@ export function AnalysisSection({ entry, scanComplete, caution }: Omit<Props, 'h
       }}>Cancel</button></p>}
       {result && !result.ok && <p>{result.error} {enabled &&
         <button type="button" onClick={() => setAttempt(n => n + 1)}>Try again</button>}</p>}
-      {result?.ok && <>
-        <p>{result.explanation.purpose}</p>
-        <p><strong>What could change</strong> · {result.explanation.impact}</p>
-        <p><strong>Check first</strong> · {result.explanation.check}</p>
-        {result.contextFiles.length ? <details>
-          <summary>Used text from {result.contextFiles.length} {result.contextFiles.length === 1 ? 'file' : 'files'} · {result.model}</summary>
-          <p>{result.contextFiles.join(' · ')}</p>
-        </details> : <small>File details only · {result.model}</small>}
-      </>}
+      {result?.ok && <AnalysisAnswer result={result} />}
     </div>
   </section>
 }
