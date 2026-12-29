@@ -359,6 +359,18 @@ function spawnNodeFallback(
     const value = Number(ms)
     return Number.isFinite(value) && value > 0 ? Math.floor(value / 1000) : 0
   }
+  // Match the native scanner. Retry individual reads once before they emit
+  // anything. A permanent denial or a missing file still belongs in the report.
+  const transient = (error: unknown) => !cancelled &&
+    ['EINTR', 'EAGAIN', 'EBUSY'].includes((error as NodeJS.ErrnoException)?.code ?? '')
+  const scanStats = async (itemPath: string) => {
+    try {
+      return await fsp.lstat(itemPath)
+    } catch (error) {
+      if (!transient(error)) throw error
+      return fsp.lstat(itemPath)
+    }
+  }
   async function walk(directory: string, directoryStats: Awaited<ReturnType<typeof fsp.lstat>>): Promise<[number, number]> {
     if (cancelled) return [0, 0]
     const before = issueCount
@@ -366,7 +378,14 @@ function spawnNodeFallback(
     const record = (time: number) => { latest = time && latest ? Math.max(latest, time) : 0 }
     let entries: Buffer[]
     try {
-      entries = await fsp.readdir(directory, { encoding: 'buffer' })
+      const read = () => fsp.readdir(directory, { encoding: 'buffer' })
+      entries = await read().catch(async error => {
+        if (!transient(error)) throw error
+        const current = await fsp.lstat(directory)
+        if (!current.isDirectory() || current.dev !== directoryStats.dev || current.ino !== directoryStats.ino)
+          throw new Error('Folder changed during the scan')
+        return read()
+      })
     } catch (error) {
       reportIssue(directory, error)
       return [0, 0]
@@ -394,7 +413,7 @@ function spawnNodeFallback(
       const childPath = path.join(directory, name)
       if (mirrors.has(childPath)) continue
       try {
-        const stats = await fsp.lstat(childPath)
+        const stats = await scanStats(childPath)
         if (!stats.isDirectory()) record(modified(stats.mtimeMs))
         if (stats.isSymbolicLink()) continue
         if (stats.isDirectory()) {
@@ -424,7 +443,7 @@ function spawnNodeFallback(
 
   void (async () => {
     try {
-      const rootStats = await fsp.lstat(dirPath)
+      const rootStats = await scanStats(dirPath)
       if (!rootStats.isDirectory()) {
         onDone({ summary: summary(options, { complete: false, fatalError: 'The selected location isn’t a folder' }) })
         return

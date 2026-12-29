@@ -95,6 +95,31 @@ export function restriction(issue: ScanIssue) {
   return null
 }
 
+// Ask only for a privacy setting that could help the current user. Ordinary
+// file permissions, other accounts and protected services use the report.
+export function scanAccessRequest(issues: readonly ScanIssue[], home: string | null) {
+  const folders = new Set<string>()
+  const privateFolders = new Set<string>()
+  for (const issue of issues) {
+    if (restriction(issue) !== 'macos') continue
+    const reason = issueReason(issue, 'macos', home)
+    const path = issue.path.replace(/^\/System\/Volumes\/Data(?=\/Users\/)/i, '')
+    if (reason === 'volume') {
+      const drive = path.split('/')[2]
+      if (drive) folders.add('/Volumes/' + drive)
+    } else if (home && reason === 'personal') {
+      const top = path.slice(home.length + 1).split('/')[0]
+      if (!top) continue
+      const location = '~/' + top
+      if (/^(documents|desktop|downloads)$/i.test(top)) folders.add(location)
+      else privateFolders.add(location)
+    }
+  }
+  if (privateFolders.size) return { setting: 'Full Disk Access', paths: [...privateFolders, ...folders] } as const
+  if (folders.size) return { setting: 'Files & Folders', paths: [...folders] } as const
+  return null
+}
+
 // This is a presentation decision only. Keep every gap in the scan, index,
 // selection and removal checks. An explicitly chosen folder always matters.
 export function onlyProtectedSkips(

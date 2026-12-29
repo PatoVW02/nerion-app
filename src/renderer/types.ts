@@ -177,6 +177,7 @@ declare global {
       getLoginItem: () => Promise<boolean>
       setLoginItem: (enable: boolean) => Promise<void>
       checkFullDiskAccess: () => Promise<boolean>
+      scanAccessStatus: () => Promise<boolean | null>
       relaunchApp: () => Promise<void>
       isDev: boolean
       getElectronExePath: () => Promise<string>

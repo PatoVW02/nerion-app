@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { reviewCaches, visibleCacheGroups, type CacheGroup, type CacheItem } from '../utils/cache-groups'
 import { reviewProjects } from '../utils/project-dependencies'
+import { byAmount } from '../utils/cleanup-order'
+import { categories, CleanOverview, type CategoryRow } from './CleanOverview'
 import { smartReview } from '../utils/cleanup-review'
 import { BuildCacheGroups, CacheRow } from './BuildCacheGroups'
 import { DeveloperProjects } from './DeveloperProjects'
@@ -41,6 +43,21 @@ describe('Smart Clean and Info', () => {
   })
   afterAll(() => { vi.unstubAllGlobals() })
 
+  it('orders measured suggestions, checks and keep groups before unmeasured categories', () => {
+    const rows: CategoryRow[] = [
+      { id: 'projects', priority: 'keep', amount: 9500, description: 'active', selected: 0 },
+      { id: 'downloads', priority: 'check', amount: 3000, description: 'review', selected: 0 },
+      { id: 'security', priority: 'check', description: 'none', selected: 0 },
+      { id: 'caches', priority: 'suggested', amount: 400, description: 'inactive', selected: 0 },
+      { id: 'standard', priority: 'suggested', amount: 500, description: 'logs', selected: 0 },
+      { id: 'leftovers', priority: 'check', amount: 4000, description: 'manual', selected: 1 },
+    ]
+    const html = renderToStaticMarkup(createElement(CleanOverview, { rows: rows.sort(byAmount), open: noop, premium: true }))
+    expect(rows.map(row => row.id)).toEqual(['standard', 'caches', 'leftovers', 'downloads', 'projects', 'security'])
+    for (const key of Object.keys(categories)) expect(html).toContain('data-category="' + key + '"')
+    expect(html).not.toContain('lucide-arrow-down')
+  })
+
   it('includes every cache and project group in the first render', () => {
     const groups = Array.from({ length: 23 }, (_, index): CacheGroup => ({
       id: String(index), type: 'tool', name: 'Tool ' + index, items: [cache], sizeKB: 100 - index,
@@ -67,6 +84,7 @@ describe('Smart Clean and Info', () => {
     const [item] = row.items
     const smart = renderToStaticMarkup(createElement(CacheRow, { ...actions, row, open: true, toggle: noop }))
     expect(smart).toContain('data-tone="keep"')
+    expect(smart).toMatch(/<summary><svg[^>]+lucide-chevron-right[^]*?<\/svg>Why this suggestion\?<\/summary>/)
     expect(smart).toContain('>Keep for active projects</span>')
     expect(smart).not.toContain('checked=""')
     for (const paired of [false, true]) {
@@ -131,7 +149,7 @@ describe('Smart Clean and Info', () => {
       cache: gradle({ ...cache, blocked: 'Build running.' })[0].items[0],
     }))
     expect(html).toContain('Build running.')
-    expect(html).toContain('Scan incomplete')
+    expect(html).not.toMatch(/Scan incomplete|size may be too low/)
     expect(html).toContain('may free no space')
     expect(html).not.toContain('Add to ')
     const locked = renderToStaticMarkup(createElement(InfoPanel, {
@@ -162,6 +180,8 @@ describe('Smart Clean and Info', () => {
     expect(html.match(/<details/g)).toHaveLength(1)
     expect(html).toContain(files.length ? 'Used 2 files' : 'File details only')
     const details = html.split('</summary>')[1]
-    for (const text of [...files, 'model-id', explanation.impact, explanation.check]) expect(details).toContain(text)
+    for (const text of [...files, explanation.impact, explanation.check]) expect(details).toContain(text)
+    expect(html).not.toContain('model-id')
+    expect(html.includes('<small>')).toBe(files.length > 0)
   })
 })

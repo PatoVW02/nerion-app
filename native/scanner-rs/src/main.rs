@@ -467,6 +467,24 @@ fn children(path: &Path, _profile: ScanProfile) -> io::Result<Children<'_>> {
     Ok(Box::new(entries.map(|entry| entry.map(|e| (e.path(), None)))))
 }
 
+// A busy filesystem or interrupted syscall can clear on the next attempt.
+// Retry only before processing a result. Never replay a partially read folder.
+#[inline]
+fn retry_read<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    match read() {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::ResourceBusy
+            ) =>
+        {
+            thread::yield_now();
+            read()
+        }
+        result => result,
+    }
+}
+
 fn walk_dir<W: Write>(
     path: &Path,
     valid_path: &str,
@@ -478,7 +496,21 @@ fn walk_dir<W: Write>(
     let mut latest = modified_seconds(own_metadata);
     let initial_issues = context.issue_count;
 
-    let entries = match children(path, context.profile) {
+    let mut retry = false;
+    let entries = match retry_read(|| {
+        if retry {
+            let current = fs::symlink_metadata(path)?;
+            if !current.is_dir() {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+            #[cfg(unix)]
+            if (current.dev(), current.ino()) != (own_metadata.dev(), own_metadata.ino()) {
+                return Err(io::Error::other("Folder changed during the scan"));
+            }
+        }
+        retry = true;
+        children(path, context.profile)
+    }) {
         Ok(entries) => entries,
         Err(error) => {
             context.write_issue(valid_path, issue_code(&error), &error.to_string());
@@ -526,7 +558,7 @@ fn walk_dir<W: Write>(
             );
             continue;
         }
-        let metadata = match fs::symlink_metadata(&child_path) {
+        let metadata = match retry_read(|| fs::symlink_metadata(&child_path)) {
             Ok(metadata) => metadata,
             Err(error) => {
                 context.write_issue(child_path_string, issue_code(&error), &error.to_string());
@@ -659,10 +691,14 @@ fn main() {
     #[cfg(target_os = "macos")]
     if target == Path::new("--check-scan-access") {
         // Test the same access boundary as the app without disclosing any names.
-        let accessible = fs::read_dir("/Library/Application Support/com.apple.TCC")
+        let status = match fs::read_dir("/Library/Application Support/com.apple.TCC")
             .and_then(|mut entries| entries.next().transpose())
-            .is_ok();
-        println!("{}", if accessible { "available" } else { "restricted" });
+        {
+            Ok(_) => "available",
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => "restricted",
+            Err(_) => "unknown",
+        };
+        println!("{status}");
         return;
     }
     #[cfg(target_os = "macos")]
@@ -721,7 +757,7 @@ fn main() {
         return;
     };
 
-    let metadata = match fs::symlink_metadata(&target) {
+    let metadata = match retry_read(|| fs::symlink_metadata(&target)) {
         Ok(metadata) => metadata,
         Err(error) => {
             eprintln!("Could not access scan root: {}", error);
@@ -741,6 +777,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_transient_reads_once_and_respects_denials() {
+        use io::ErrorKind::*;
+        for kind in [Interrupted, WouldBlock, ResourceBusy, PermissionDenied, NotFound, InvalidData] {
+            let mut calls = 0;
+            let result = retry_read(|| {
+                calls += 1;
+                if calls == 1 { Err(kind.into()) } else { Ok(42) }
+            });
+            let transient = matches!(kind, Interrupted | WouldBlock | ResourceBusy);
+            assert_eq!(calls, if transient { 2 } else { 1 });
+            assert_eq!(result.is_ok(), transient);
+        }
+        let mut calls = 0;
+        let result: io::Result<()> = retry_read(|| {
+            calls += 1;
+            Err(WouldBlock.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), WouldBlock);
+        assert_eq!(calls, 2);
+    }
 
     #[test]
     fn packets_share_only_consecutive_prefixes_and_keep_lossless_metadata() {

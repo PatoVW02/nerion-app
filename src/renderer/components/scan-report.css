@@ -1,3 +1,14 @@
+.scan-access-request {
+  display: flex; align-items: center; gap: 8px; padding: 6px 16px;
+  border-bottom: 1px solid #ffffff14; background: #397eef14; color: #d6e5ff;
+  font-size: 13px; -webkit-app-region: no-drag;
+}
+.scan-access-request svg, .scan-access-request button { flex-shrink: 0; }
+.scan-access-request p { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scan-access-request button { border-radius: 6px; padding: 5px 8px; color: #98c8ff; cursor: pointer; }
+.scan-access-request button:last-child { color: #c7c9d5; }
+.scan-access-request button:hover { background: #ffffff10; }
+
 .scan-report-link {
   display: inline-grid; place-items: center; flex: none; width: 29px; height: 29px;
   border-radius: 8px; color: #f2c896; cursor: pointer;

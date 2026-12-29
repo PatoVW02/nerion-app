@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { ChevronRight, Copy, Info, LockKeyhole, Search, TriangleAlert, X } from 'lucide-react'
 import { getPlatformInfo } from '../../shared/platform'
 import type { ScanIssue, ScanSummaryV1 } from '../types'
-import { filterIssues, groupIssues, restriction, systemAreas, type IssueGroup } from '../utils/scan-report'
+import { filterIssues, groupIssues, restriction, scanAccessRequest, systemAreas, type IssueGroup } from '../utils/scan-report'
 import './scan-report.css'
 
 export interface ScanReportProps {
@@ -12,6 +12,42 @@ export interface ScanReportProps {
   protectedOnly: boolean
   windows: boolean
   homeDir: string | null
+}
+
+type AccessRequest = NonNullable<ReturnType<typeof scanAccessRequest>>
+const settingsFor = (request: AccessRequest) => request.setting === 'Files & Folders'
+  ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders'
+  : getPlatformInfo('macos').fullDiskAccessSettingsUrl
+
+// One quiet request per completed scan, shared by Overview and the map.
+export function ScanAccessPrompt({ issues, homeDir }: Pick<ScanReportProps, 'issues' | 'homeDir'>) {
+  const request = useMemo(() => scanAccessRequest(issues, homeDir), [issues, homeDir])
+  const [missing, setMissing] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const [opened, setOpened] = useState(false)
+  useEffect(() => {
+    if (!request) return
+    let active = true
+    window.electronAPI.scanAccessStatus().then(value => {
+      if (active) setMissing(value === false)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [request])
+  if (!request || !missing || dismissed) return null
+  const settings = settingsFor(request)
+  if (!settings) return null
+  const [first, ...others] = request.paths
+  const label = others.length ? first + ' and ' + others.length + ' more' : first
+  return <aside className="scan-access-request" aria-label="Folder access">
+    <LockKeyhole size={15} aria-hidden />
+    <p role="status" title={request.paths.join(' · ')}>{opened
+      ? 'After allowing access, reopen Nerion and scan again.'
+      : <>Allow Nerion to scan <bdi>{label}</bdi>?</>}</p>
+    <button type="button" onClick={() => {
+      window.electronAPI.openExternal(settings).then(() => setOpened(true)).catch(() => setOpened(false))
+    }}>Open {request.setting}</button>
+    <button type="button" onClick={() => setDismissed(true)}>{opened ? 'Done' : 'Not now'}</button>
+  </aside>
 }
 
 const pageSize = 40
@@ -77,18 +113,18 @@ function Report({ summary, issues, windows, homeDir, protectedOnly, close }: Sca
     setAccessOpen(false)
     if (results.current) results.current.scrollTop = 0
   }
-  const [access, setAccess] = useState<boolean | null>(null)
+  const [access, setAccess] = useState<boolean | null>()
   const groups = useMemo(() => groupIssues(issues, windows ? 'windows' : 'macos', homeDir)
     .sort((a, b) => Number(a.kind === 'system') - Number(b.kind === 'system')), [issues, windows, homeDir])
   const matches = useMemo(() => areaOnly ? groups.filter(group => group.kind === 'system')
     .map(group => ({ ...group, items: group.items.filter(item => item.path.startsWith(query)) }))
     .filter(group => group.items.length > 0) : filterIssues(groups, query), [areaOnly, groups, query])
   const matchCount = matches.reduce((n, g) => n + g.items.length, 0)
-  const privateFiles = groups.some(g => g.kind === 'personal')
-  const showAccess = !windows && (privateFiles || groups.some(g => ['system', 'permissions', 'accounts', 'tools'].includes(g.kind)))
+  const request = useMemo(() => windows ? null : scanAccessRequest(issues, homeDir), [issues, homeDir, windows])
+  const showAccess = !windows && (!!request || groups.some(g => ['system', 'permissions', 'accounts', 'tools', 'personal'].includes(g.kind)))
   const distinct = useMemo(() => new Set(issues.map(issue => issue.path)).size, [issues])
   const missing = Math.max(0, (summary?.issueCount ?? 0) - issues.length)
-  const settings = getPlatformInfo('macos').fullDiskAccessSettingsUrl
+  const settings = request && settingsFor(request)
 
   useLayoutEffect(() => {
     const el = dialog.current!
@@ -98,7 +134,7 @@ function Report({ summary, issues, windows, homeDir, protectedOnly, close }: Sca
   useEffect(() => {
     if (!showAccess) return
     let active = true
-    window.electronAPI.checkFullDiskAccess().catch(() => false).then(ok => { if (active) setAccess(ok) })
+    window.electronAPI.scanAccessStatus().catch(() => null).then(ok => { if (active) setAccess(ok) })
     return () => { active = false }
   }, [showAccess])
 
@@ -129,12 +165,12 @@ function Report({ summary, issues, windows, homeDir, protectedOnly, close }: Sca
       {showAccess && access && <p className="scan-access-note">
         Full Disk Access is on. macOS and folder owners can still limit access.
       </p>}
-      {showAccess && access === null && <p>Checking Full Disk Access…</p>}
-      {privateFiles && access === false && <details open={accessOpen} onToggle={e => setAccessOpen(e.currentTarget.open)}>
-        <summary><Info size={15} />Check Full Disk Access<ChevronRight size={14} /></summary>
-        <p>Nerion couldn’t confirm access. In Privacy &amp; Security, turn on Full Disk Access for this copy of Nerion.
-          Quit and reopen Nerion, then scan again. Some folders will stay locked.</p>
-        {settings && <button type="button" onClick={() => window.electronAPI.openExternal(settings)}>Open Full Disk Access</button>}
+      {showAccess && access === undefined && <p>Checking Full Disk Access…</p>}
+      {request && access === false && <details open={accessOpen} onToggle={e => setAccessOpen(e.currentTarget.open)}>
+        <summary><Info size={15} />Check {request.setting}<ChevronRight size={14} /></summary>
+        <p>To include {request.paths.join(', ')}, check {request.setting} for Nerion in Privacy &amp; Security.
+          Reopen Nerion and scan again. Some folders may stay locked.</p>
+        {settings && <button type="button" onClick={() => window.electronAPI.openExternal(settings)}>Open {request.setting}</button>}
       </details>}
       <p><LockKeyhole size={14} />Nerion skips locked items and folders it couldn’t fully scan.</p>
     </footer>

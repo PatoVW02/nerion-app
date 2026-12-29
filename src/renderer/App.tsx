@@ -5,6 +5,7 @@ import { Breadcrumb } from './components/Breadcrumb'
 import { TreemapView } from './components/TreemapView'
 import { ContextMenu } from './components/ContextMenu'
 import { ScanStart } from './components/ScanStart'
+import { ScanAccessPrompt } from './components/ScanReport'
 import { onlyProtectedSkips } from './utils/scan-report'
 import { ScanOverview } from './components/ScanOverview'
 import { CacheBreakdown } from './components/CacheBreakdown'
@@ -286,6 +287,9 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
 
   const projectIndex = useMemo(() => createProjectIndex(tree, homeDir, scanSummary, scanIssues),
     [tree, homeDir, scanSummary, scanIssues])
+  const infoScanComplete = useMemo(() => !scanning && !!infoPanelEntry &&
+    protectionFor(infoPanelEntry.path)?.kind !== 'partial' && projectIndex.checkedItem(infoPanelEntry),
+    [scanning, infoPanelEntry, protectionFor, projectIndex])
   const cacheEntries = useMemo(() => manual.filter(({ entry }) => !confirmedDeletedPaths.has(entry.path)),
     [manual, confirmedDeletedPaths])
   const inspectingCache = !!infoPanelEntry && cacheEntries.some(item => item.entry.path === infoPanelEntry.path)
@@ -587,6 +591,9 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
         setSettingsOpen(true)
       }} />
 
+      {platform === 'macos' && !scanning && scanSummary && !scanSummary.cancelled && !protectedOnly && scanIssues.length > 0 &&
+        <div hidden={options}><ScanAccessPrompt key={scanSummary.scanId} issues={scanIssues} homeDir={homeDir} /></div>}
+
       {!options && view === 'map' && stack.length > 0 && (
         <div className="border-b border-white/5">
           <Breadcrumb stack={stack} quick={!!activeRoots} onNavigate={goTo} />
@@ -699,7 +706,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
               caution={cautionFor(infoPanelEntry.path)}
               settingsOpen={settingsOpen}
               homeDir={homeDir}
-              scanComplete={scanSummary?.complete === true && !scanning}
+              scanComplete={infoScanComplete}
               entry={infoPanelEntry}
               isSelected={selectedPaths.has(infoPanelEntry.path)}
               cache={cacheInfo}

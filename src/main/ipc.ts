@@ -1173,13 +1173,20 @@ export function registerIpcHandlers(): void {
       // The helper does the actual scan. Don't report access solely because
       // the Electron process can open a privacy-protected directory.
       await readdir('/Library/Application Support/com.apple.TCC')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      return code === 'EPERM' || code === 'EACCES' ? false : null
+    }
+    try {
       const scanner = resolveScannerBinaryPath()
       if (!scanner) return true // The fallback runs inside this process.
       const { command, args } = nativeScannerLaunch(scanner, ['--check-scan-access'], 'interactive', process.platform)
       const result = await execFileAsync(command, args, { timeout: 4000, maxBuffer: 256 })
-      return result.stdout.trim() === 'available'
+      const status = result.stdout.trim()
+      return status === 'available' ? true : status === 'restricted' ? false : null
     } catch {
-      return false
+      // A helper launch error or timeout is not evidence of a missing permission.
+      return null
     }
   })
 

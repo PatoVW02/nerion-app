@@ -49,18 +49,18 @@ function fixture() {
 }
 
 describe('build and app cache review', () => {
-  it('ranks by the visible total and keeps each shared tool’s files in size order', () => {
+  it('puts suggestions before larger shared tools, then sorts by visible size', () => {
     const { project, add, results } = fixture()
     const build = project()
     const small = add(home + '/.npm/_npx', 130, 3)
     const large = add(home + '/.npm/_cacache', 140, 900)
     const { reviews } = results()
-    expect(reviews.map(g => g.sizeKB)).toEqual([903, 50])
-    expect(reviews[0].items.map(i => i.entry.sizeKB)).toEqual([900, 3])
-    expect(reviews[0].suggestedKB).toBe(0)
+    expect(reviews.map(g => g.sizeKB)).toEqual([50, 903])
+    expect(reviews[1].items.map(i => i.entry.sizeKB)).toEqual([900, 3])
+    expect(reviews[1].suggestedKB).toBe(0)
     const selected = new Set([small.path, build.path])
     expect(visibleCacheGroups(reviews, 'selected', '', selected).map(g => g.amount)).toEqual([50, 3])
-    expect(visibleCacheGroups(reviews, 'all', '', selected).map(g => g.amount)).toEqual([903, 50])
+    expect(visibleCacheGroups(reviews, 'all', '', selected).map(g => g.amount)).toEqual([50, 903])
     expect(visibleCacheGroups(reviews, 'older', '', selected)[0].items.map(i => i.entry.path)).toEqual([large.path, small.path])
   })
   it('groups nested Android caches with their checkout and distinguishes projects with identical names', () => {
@@ -148,6 +148,7 @@ describe('build and app cache review', () => {
     const [review] = results().reviews
     expect(review).toMatchObject({ sizeKB: 75, availableKB: 25, suggestedKB: 25 })
     expect(review.items.find(i => i.entry.path === mixed.path)?.blocked).toBeTruthy()
+    expect(review.items.map(i => i.advice.tone)).toEqual(['suggested', 'keep'])
   })
   it('unknown ownership, missing project dates and partial or cancelled scans never yield suggestions', () => {
     const { project, add, results } = fixture()

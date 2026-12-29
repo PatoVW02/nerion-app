@@ -133,7 +133,7 @@ export function InfoModal({ entry, onClose, onTrash }: InfoModalProps) {
             )}
           </div>
 
-          <LocalGuidance entry={entry} homeDir={home} scanComplete={false} />
+          <LocalGuidance entry={entry} homeDir={home} />
           {premium &&
             <AnalysisSection key={entry.path} entry={entry} scanComplete={false} />}
         </div>

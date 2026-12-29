@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  promises as fs,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -52,10 +53,32 @@ function scan(root: string): Promise<{ events: ScanEventV1[]; summary: ScanSumma
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const path of fixtures.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
 describe('Node scanner fallback', () => {
+  it('recovers a busy directory and interrupted metadata without double-counting', async () => {
+    const root = fixture()
+    writeFileSync(join(root, 'file'), 'x')
+    const readdir = vi.spyOn(fs, 'readdir').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    vi.spyOn(fs, 'lstat').mockRejectedValueOnce(Object.assign(new Error('interrupted'), { code: 'EINTR' }))
+    const result = await scan(root)
+    expect(readdir).toHaveBeenCalledTimes(2)
+    expect(result.summary).toMatchObject({ complete: true, entryCount: 1, issueCount: 0 })
+    expect(result.events.filter(e => e.event === 'entry')).toHaveLength(1)
+  })
+
+  it.each([['EPERM', 1], ['EACCES', 1], ['EAGAIN', 2]])('reports persistent %s without repeated scanning', async (code, calls) => {
+    const root = fixture()
+    const readdir = vi.spyOn(fs, 'readdir').mockRejectedValue(Object.assign(new Error(code), { code }))
+    const result = await scan(root)
+    expect(readdir).toHaveBeenCalledTimes(calls)
+    expect(result.summary).toMatchObject({ complete: false, issueCount: 1, latestChange: 0 })
+    expect(result.events[0]).toMatchObject({ event: 'issue', issue: { path: root,
+      code: code === 'EAGAIN' ? 'io-error' : 'permission-denied' } })
+  })
+
   it('reports recent nested edits even when enclosing directories are old', async () => {
     const root = fixture()
     const dir = join(root, 'project')

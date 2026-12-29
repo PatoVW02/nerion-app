@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ScanIssue, ScanSummaryV1 } from '../../shared/contracts'
 import type { DiskEntry } from '../types'
 import { normalizeUiPath, pathParent } from './path'
-import { groupDependencies, reviewProjects } from './project-dependencies'
+import { createProjectIndex, groupDependencies, reviewProjects } from './project-dependencies'
 import { compactScanBatch } from '../../main/scan-event-buffer'
 import { ScanTree } from './scan-tree'
 
@@ -43,18 +43,49 @@ function fixture() {
 }
 
 describe('Smart Clean developer projects', () => {
-  it('shows bigger projects and folders first regardless of activity or recommendation', () => {
+  it('gives AI the selected item’s coverage without assuming the disk scan is complete', () => {
+    const { tree, dir, file } = fixture()
+    const folder = dir(base)
+    const code = file(base + '/index.ts')
+    const gap = { code: 'permission-denied' as const, message: 'Operation not permitted', path: '/System/Library/locked' }
+    const partial = { ...summary, complete: false, issueCount: 1 }
+    const checks = createProjectIndex(tree, home, partial, [gap])
+    expect(checks.checkedItem(folder)).toBe(true)
+    expect(checks.checkedItem(code)).toBe(true)
+    expect(checks.checkedItem({ ...code, path: home + '/unscanned.txt' })).toBe(false)
+    expect(createProjectIndex(tree, home, partial, [{ ...gap, path: base + '/private' }]).checkedItem(folder)).toBe(false)
+    expect(createProjectIndex(tree, home, partial, [{ ...gap, path: base }]).checkedItem(code)).toBe(false)
+    expect(createProjectIndex(tree, home, partial, []).checkedItem(code)).toBe(false)
+    expect(createProjectIndex(tree, home, { ...summary, cancelled: true }, []).checkedItem(code)).toBe(false)
+  })
+
+  it('shows inactive packages before larger active projects and sorts ties by size', () => {
     const { project, dir, review } = fixture()
     const recent = project(repo, ago(1))
     recent.sizeKB = 900
     const old = project(base + '/Older')
     const small = dir(repo + '/__pycache__', ago(1), 2)
     const results = review([old, small, recent])
-    expect(results.map(p => p.sizeKB)).toEqual([902, 200])
-    expect(results[0].items.map(i => i.entry.sizeKB)).toEqual([900, 2])
-    expect(results[0].status).toBe('recent')
-    expect(results[0].cacheKB + results[0].reinstallKB).toBe(0)
+    expect(results.map(p => p.sizeKB)).toEqual([200, 902])
+    expect(results.map(p => p.priority)).toEqual(['check', 'keep'])
+    expect(results[1].items.map(i => i.entry.sizeKB)).toEqual([900, 2])
+    expect(results[1].status).toBe('recent')
+    expect(results[1].cacheKB + results[1].reinstallKB).toBe(0)
   })
+  it('keeps large tool-managed packages below smaller items a user can review', () => {
+    const { project, dir, file, review } = fixture()
+    const dep = project(repo)
+    const child = dir(dep.path + '/nested/node_modules', ago(100), 3000)
+    file(repo + '/main.py')
+    const cache = dir(repo + '/__pycache__', ago(100), 8)
+    file(cache.path + '/main.cpython-311.pyc')
+    const [group] = review([child, dep, cache])
+    expect(group.items.map(i => i.kind)).toEqual(['bytecode', 'locked', 'managed'])
+    expect(group.priority).toBe('suggested')
+    expect(group.caches).toEqual([cache])
+    expect(group.reinstall).toEqual([dep])
+  })
+
   it('groups a multi-package checkout under Git and keeps native paths and sizes', () => {
     const { project, dir, file, review } = fixture()
     const top = project()
@@ -86,7 +117,7 @@ describe('Smart Clean developer projects', () => {
     const old = project(repo, ago(90))
     const result = review([recent, old])
     expect(result.map(p => p.name)).toEqual(['Demo', 'Demo'])
-    expect(result.map(p => [p.id, p.reinstallKB])).toEqual([[base + '/Another/Demo', 0], [repo, 200]])
+    expect(result.map(p => [p.id, p.reinstallKB])).toEqual([[repo, 200], [base + '/Another/Demo', 0]])
     expect(review([old], {}, [], 180)[0].reinstall).toEqual([])
   })
 

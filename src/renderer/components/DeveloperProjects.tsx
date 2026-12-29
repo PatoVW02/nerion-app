@@ -2,9 +2,8 @@ import { memo, useMemo, useState } from 'react'
 import { ChevronRight, FolderOpen, Info } from 'lucide-react'
 import type { DiskEntry } from '../types'
 import { displayPath, GroupHeading, GroupTools, link, plural, titleFor } from './CleanupGroupControls'
-import { bySize } from '../utils/cleanup-order'
 import { formatSize } from '../utils/format'
-import { type DependencyItem, type ProjectReview } from '../utils/project-dependencies'
+import { byProjectPriority, dependencyPriority, type DependencyItem, type ProjectReview } from '../utils/project-dependencies'
 
 interface Props {
   inspectedPath?: string
@@ -19,9 +18,9 @@ interface Props {
   onReveal: (path: string) => void
 }
 
-const DependencyRow = memo(function DependencyRow({ item, root, inspected, checked, onToggle, onInfo, disabled, onReveal }:
+const DependencyRow = memo(function DependencyRow({ item, root, recent, inspected, checked, onToggle, onInfo, disabled, onReveal }:
   Pick<Props, 'onToggle' | 'onInfo' | 'disabled' | 'onReveal'> & {
-    item: DependencyItem; root: string | null; inspected: boolean; checked: boolean
+    item: DependencyItem; recent: boolean; root: string | null; inspected: boolean; checked: boolean
   }) {
   const { entry, reason, kind } = item
   const path = entry.path
@@ -40,7 +39,7 @@ const DependencyRow = memo(function DependencyRow({ item, root, inspected, check
       <button onClick={() => onReveal(path)} className="text-zinc-400 hover:text-zinc-100"
         aria-label={'Reveal ' + path} title="Show in folder"><FolderOpen size={14} /></button>
     </div>
-    <p className="group-caption" title={reason}>{kind === 'bytecode' ? 'Python can rebuild this'
+    <p className="group-caption" title={reason}>{recent ? 'Keep for now · recent project' : kind === 'bytecode' ? 'Python can rebuild this'
       : kind === 'locked' ? 'You’ll need to install these again' : kind === 'managed' ? 'Keep with the tool that installed it' : 'Check contents first'}</p>
   </div>
 })
@@ -51,16 +50,17 @@ function Project({ project: p, open, toggle, ...props }: Props & { project: Proj
   const text = p.ageDays === null ? 'Last change unknown'
     : p.ageDays === 0 ? 'Changed today' : 'Changed ' + plural(p.ageDays, 'day') + ' ago'
   const suggested = p.cacheKB + p.reinstallKB
-  const note = active ? 'Keep · ' + text.toLowerCase() : p.reinstallKB ? 'Would need reinstalling · ' + text.toLowerCase()
-    : suggested ? 'Can be rebuilt · ' + text.toLowerCase() : 'Check first · ' + text.toLowerCase()
+  const note = active ? 'Keep · ' + text.toLowerCase() : p.priority === 'keep' ? 'Keep with the installed tool'
+    : p.cacheKB ? 'Suggested · ' + formatSize(p.cacheKB) + ' in Python caches'
+    : p.reinstallKB ? 'Would need reinstalling · ' + text.toLowerCase() : 'Check first · ' + text.toLowerCase()
   const allCaches = p.caches.length > 0 && p.caches.every(e => props.selected.has(e.path))
 
   return <div className="group-block">
     <GroupHeading title={titleFor(p)} tip={p.root ?? p.name} note={note} open={open} toggle={toggle}
-      amount={p.sizeKB} selected={selectedCount} tone={active ? 'keep' : p.reinstallKB ? 'check' : suggested ? 'suggested' : 'plain'} />
+      amount={p.sizeKB} selected={selectedCount} tone={p.priority} />
     {open && <div className="group-inside">
       <details className="group-evidence">
-        <summary>Why this suggestion?</summary>
+        <summary><ChevronRight size={14} aria-hidden />Why this suggestion?</summary>
         {p.root && <p title={p.root}>{displayPath(p.root)}</p>}
         {p.activityProblem ?? <>
           <p>{p.marker} · Last change {p.changed ? new Date(p.changed * 1000).toLocaleDateString() : 'unknown'}</p>
@@ -76,7 +76,7 @@ function Project({ project: p, open, toggle, ...props }: Props & { project: Proj
         onClick={() => props.onCaches(p.caches, !allCaches)}>
         {allCaches ? 'Deselect' : 'Select'} {plural(p.caches.length, 'Python cache')} · {formatSize(p.cacheKB)}
       </button>}
-      {p.items.map(item => <DependencyRow key={item.entry.path} item={item} root={p.root}
+      {p.items.map(item => <DependencyRow key={item.entry.path} item={item} root={p.root} recent={active}
         checked={props.selected.has(item.entry.path)} inspected={props.inspectedPath === item.entry.path}
         disabled={props.disabled} onToggle={props.onToggle} onInfo={props.onInfo} onReveal={props.onReveal} />)}
     </div>}
@@ -108,10 +108,10 @@ export function DeveloperProjects(props: Props) {
       const caches = p.caches.filter(e => props.selected.has(e.path))
       const reinstall = p.reinstall.filter(e => props.selected.has(e.path))
       const sizeKB = items.reduce((sum, i) => sum + i.entry.sizeKB, 0)
-      return [{ ...p, items, sizeKB, caches, reinstall,
+      return [{ ...p, items, priority: dependencyPriority(p.status, items[0]), sizeKB, caches, reinstall,
         cacheKB: caches.reduce((n, e) => n + e.sizeKB, 0),
         reinstallKB: reinstall.reduce((n, e) => n + e.sizeKB, 0) }]
-    }).sort(bySize)
+    }).sort(byProjectPriority)
   }, [projects, filter, term, props.selected])
   const show = (value: string) => { setFilter(value); setOpened(undefined) }
   const suggested = caches + reinstall

@@ -1,4 +1,4 @@
-import { byEntrySize, bySize } from './cleanup-order'
+import { byEntrySize, byPriority, bySize, type CleanupPriority } from './cleanup-order'
 import type { DiskEntry, ScanIssue, ScanSummaryV1 } from '../types'
 import { isSameOrDescendantPath, normalizeUiPath, pathParent } from './path'
 
@@ -32,6 +32,7 @@ export interface DependencyProject {
 export interface ProjectReview extends DependencyProject {
   ageDays: number | null
   status: 'idle' | 'recent' | 'unknown'
+  priority: CleanupPriority
   caches: DiskEntry[]
   reinstall: DiskEntry[]
   cacheKB: number
@@ -168,6 +169,15 @@ export function createProjectIndex(
   }
   return {
     resolve, isPartial, scanId: summary?.scanId,
+    // An unrelated locked folder doesn't reduce the evidence for this item.
+    // Info can also open leftovers or findings outside the scanned locations.
+    checkedItem: (entry: DiskEntry) => {
+      const key = normalizeUiPath(entry.path)
+      if (isPartial(key)) return false
+      if (entry.isDir && roots.has(key)) return true
+      return tree.get(pathParent(key))?.some(item =>
+        item.path === entry.path && item.isDir === entry.isDir) ?? false
+    },
     hasDirectory: (path: string) => !!findDirectory(normalizeUiPath(path)),
     children: (path: string) => tree.get(normalizeUiPath(path)) ?? [],
     covers: (path: string) => {
@@ -207,8 +217,16 @@ export function groupDependencies(
     project.items.push(item)
     project.sizeKB += entry.sizeKB
   }
-  for (const group of groups.values()) group.items.sort(byEntrySize)
   return [...groups.values()]
+}
+
+export function dependencyPriority(status: ProjectReview['status'], item?: DependencyItem): CleanupPriority {
+  if (!item || status === 'recent' || item.kind === 'managed') return 'keep'
+  return status === 'idle' && item.kind === 'bytecode' ? 'suggested' : 'check'
+}
+
+export function byProjectPriority(a: ProjectReview, b: ProjectReview) {
+  return byPriority(a.priority, b.priority) || bySize(a, b)
 }
 
 const sum = (entries: DiskEntry[]) => entries.reduce((total, entry) => total + entry.sizeKB, 0)
@@ -217,14 +235,15 @@ export function reviewProjects(groups: DependencyProject[], days: number, now = 
     const elapsed = group.changed === null ? -1 : Math.floor(now / 1000) - group.changed
     const ageDays = elapsed < 0 ? null : Math.floor(elapsed / DAY_SECONDS)
     const status = ageDays === null ? 'unknown' : ageDays >= days ? 'idle' : 'recent'
+    const items = [...group.items].sort((a, b) => byPriority(dependencyPriority(status, a), dependencyPriority(status, b)) || byEntrySize(a, b))
     const byType = (kind: DependencyKind) =>
-      status === 'idle' ? group.items.filter(i => i.kind === kind).map(i => i.entry) : []
+      status === 'idle' ? items.filter(i => i.kind === kind).map(i => i.entry) : []
     const caches = byType('bytecode')
     const reinstall = byType('locked')
     return {
-      ...group, status, ageDays, caches, reinstall, cacheKB: sum(caches), reinstallKB: sum(reinstall),
+      ...group, items, priority: dependencyPriority(status, items[0]), status, ageDays, caches, reinstall, cacheKB: sum(caches), reinstallKB: sum(reinstall),
       activityProblem: group.activityProblem ?? (ageDays === null ? 'The last change is dated in the future.' : undefined),
     }
   })
-  return reviews.sort(bySize)
+  return reviews.sort(byProjectPriority)
 }

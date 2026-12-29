@@ -1,4 +1,5 @@
-import { ArrowDown, Braces, ChevronRight, Download, Files, HardDrive, Layers3, ScanLine } from 'lucide-react'
+import { Braces, ChevronRight, Download, Files, HardDrive, Layers3, ScanLine } from 'lucide-react'
+import type { CleanupPriority } from '../utils/cleanup-order'
 import { formatSize } from '../utils/format'
 
 export const categories = {
@@ -13,6 +14,7 @@ export const categories = {
 export type Category = keyof typeof categories
 export type CategoryRow = {
   id: Category
+  priority: CleanupPriority
   amount?: number
   description: string
   selected: number
@@ -22,7 +24,7 @@ export function CleanOverview({ rows, open, premium }: {
   rows: CategoryRow[]; open: (key: Category) => void; premium: boolean
 }) {
   return <div className="clean-overview">
-    <div className="category-head"><span>Category</span><span>Size found <ArrowDown size={12} aria-hidden /></span></div>
+    <div className="category-head"><span>Category</span><span>Size found</span></div>
     <nav aria-label="Cleanup categories">
       {rows.map(({ id, amount, description, selected }) => {
         const { icon: Icon, title } = categories[id]

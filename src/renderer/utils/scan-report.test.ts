@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { filterIssues, groupIssues, issueReason, onlyProtectedSkips, restriction, systemAreas } from './scan-report'
+import { filterIssues, groupIssues, issueReason, onlyProtectedSkips, restriction, scanAccessRequest, systemAreas } from './scan-report'
 import type { ScanIssue, ScanSummaryV1 } from '../../shared/contracts'
 
 const home = '/Users/Sample'
 const denied = (path: string): ScanIssue => ({ path, message: 'Operation not permitted (os error 1)', code: 'permission-denied' })
 describe('scan issue report', () => {
+  it('asks for the relevant Mac setting once per location and only for privacy denials', () => {
+    const paths = [denied(home + '/Documents/a'), denied('/System/Volumes/Data' + home + '/Documents/b'),
+      denied(home + '/Downloads'), denied('/Volumes/External/builds')]
+    expect(scanAccessRequest(paths, home)).toEqual({ setting: 'Files & Folders',
+      paths: ['~/Documents', '~/Downloads', '/Volumes/External'] })
+    expect(scanAccessRequest([{ ...denied(home + '/Library/Mail'), code: 'scanner-error' }], home))
+      .toEqual({ setting: 'Full Disk Access', paths: ['~/Library'] })
+    expect(scanAccessRequest([denied('/System/Library'), denied('/Users/Other/Downloads'),
+      denied('/opt/homebrew/var/mongodb/collection'), denied(home + '/Library/Developer/CoreDevice/DeviceFS'),
+      { ...denied(home + '/Downloads'), message: 'Permission denied (os error 13)' },
+      { ...denied(home + '/Documents'), code: 'not-found' }], home)).toBeNull()
+    expect(scanAccessRequest([denied(home + '/Library/Mail')], null)).toBeNull()
+  })
+
   it('keeps restricted system folders in the report without warning about a failed disk scan', () => {
     const issues = [denied('/private/var/spool/postfix'), denied('/usr/sbin/authserver'),
       denied('/System/Library/DirectoryServices'), denied('/Library/Caches/com.apple.aned'),

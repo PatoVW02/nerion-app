@@ -13,7 +13,7 @@ type Props = {
 }
 
 function DownloadList(props: Props) {
-  return <section className="download-section" aria-label="Downloads by size">
+  return <section className="download-section" aria-label="Downloads to review">
     {props.rows.map(({ entry, file }) => {
       const { path, name } = entry
       return <div className="download-row" key={path} data-inspected={props.inspectedPath === path}>

@@ -37,27 +37,28 @@ type VisibleGroup = ReturnType<typeof visibleCacheGroups>[number]
 export function CacheRow({ row, open, toggle, ...props }: Omit<Props, 'groups' | 'days' | 'setDays'> & {
   row: VisibleGroup; open: boolean; toggle: () => void
 }) {
-  const { group: g, items, amount, linkedKB } = row
+  const { group: g, items, amount, keepKB, priority } = row
   const selected = items.filter(i => !i.blocked && props.selected.has(i.entry.path)).length
   const subset = items.length < g.items.length
   const single = items.length === 1 ? items[0] : undefined
   const allLinked = items.every(i => i.active.length > 0)
-  const keep = g.running || g.status === 'keep' || g.status === 'recent' || linkedKB > 0
   const activity = g.ageDays ? plural(g.ageDays, 'day') + ' ago' : 'today'
   const note = g.running ? 'Keep · app running' : allLinked ? 'Keep for active projects'
     : g.status === 'keep' ? 'Keep · can’t check' : g.status === 'recent' ? 'Keep · active ' + activity
+    : keepKB > 0 && priority !== 'keep'
+      ? (priority === 'suggested' ? 'Suggested ' : 'Check ') + formatSize(amount - keepKB) + ' · Keep ' + formatSize(keepKB)
     : g.suggestedKB ? 'Suggested · inactive for ' + plural(g.ageDays ?? 0, 'day')
     : g.survey?.coverage === 'pending' ? 'Checking projects…'
-    : linkedKB ? 'Keep ' + formatSize(linkedKB) + ' for active projects'
+    : priority === 'keep' ? 'Keep for now'
     : g.type === 'tool' ? 'Shared · check first' : 'Check first · last use unknown'
 
   return <div className="group-block">
     <GroupHeading title={g.type === 'project' ? titleFor(g) : g.name} tip={g.root} amount={amount}
-      note={note} tone={keep ? 'keep' : g.suggestedKB ? 'suggested' : 'check'} open={open}
+      note={note} tone={priority} open={open}
       toggle={toggle} selected={selected} />
     {open && <div className="group-inside">
       <details className="group-evidence">
-        <summary>Why this suggestion?</summary>
+        <summary><ChevronRight size={14} aria-hidden />Why this suggestion?</summary>
         {g.root && <p>{displayPath(g.root)}</p>}
         {g.ownerDate && <p>{g.type === 'app' ? 'Last used' : 'Project changed'} {date(g.ownerDate)}</p>}
         {!subset && g.cacheDate && <p>Latest cache change {date(g.cacheDate)}</p>}
@@ -104,25 +105,24 @@ export function BuildCacheGroups(props: Props) {
   const older = reviews.reduce((sum, g) => sum + g.olderSharedKB, 0)
   const term = query.trim().toLowerCase()
   const show = (value: string) => { setFilter(value); setOpened(undefined) }
-  const grouped = ['older', 'linked', 'olderLinked', 'first', 'generated', 'uncertain'].includes(filter)
+  const grouped = ['older', 'linked', 'olderLinked', 'first', 'uncertain'].includes(filter)
   const filtered = useMemo(() => visibleCacheGroups(reviews, filter, term, props.selected),
     [reviews, filter, term, props.selected])
   const shorter = !total && [30, 14].find(d => d < days && reviews.some(g =>
     g.status === 'recent' && g.ageDays !== null && g.ageDays >= d))
 
-  const generated = reviews.reduce((sum, g) => sum + g.generatedKB, 0)
   const unmatched = reviews.reduce((sum, g) => sum + g.reviewFirstKB, 0)
-  const suggestedFilter = total ? 'idle' : generated ? 'generated' : unmatched ? 'first' : 'older'
-  const recommended = total || generated || unmatched || older
-  const label = total ? 'Suggested caches' : generated ? 'Review generated files'
-    : unmatched ? 'Review unmatched versions' : 'Check older shared caches'
+  const toCheck = older - reviews.reduce((sum, g) => sum + g.olderLinkedKB, 0)
+  const suggestedFilter = total ? 'idle' : unmatched ? 'first' : 'uncertain'
+  const recommended = total || toCheck
+  const label = total ? 'Suggested caches' : unmatched ? 'Review unmatched versions' : 'Check older shared caches'
   return <div className="group-browser">
     <GroupTools visible={new Set(['all', 'selected', ...reviews.flatMap(g => [g.status, g.type]),
       ...(reviews.some(g => g.items.some(i => i.active.length)) ? ['linked'] : [])])} name="caches" days={days} onDays={setDays}
       filter={filter} show={show} query={query} setQuery={setQuery}
       options={{ all: 'All', idle: 'Suggested', selected: 'Selected', project: 'Projects', app: 'Apps', tool: 'Shared tools',
         recent: 'Recent', running: 'Running', unknown: 'Unknown', keep: 'Unavailable', older: 'Older shared',
-        first: 'No version match', generated: 'Generated files', linked: 'Active projects', olderLinked: 'Older · active projects', uncertain: 'Check first' }}>
+        first: 'No version match', linked: 'Active projects', olderLinked: 'Older · active projects', uncertain: 'Check first' }}>
       {choose => <><p>Suggestions depend on when you used apps or changed projects.</p>
       {shorter && <button className={link} onClick={() => { setDays(shorter); choose('idle'); setQuery('') }}>
         Check suggestions at {shorter}+ days

@@ -79,7 +79,7 @@ export function sharedReview(index: Index, home: string | null, survey: CacheRef
         ? 'Keep a copy if you work offline.' : 'Rebuilding this cache may slow down your next build.'),
       matches: owners(pinned),
     }
-    if (!downloadable) return related(refs('android'), 'Other Gradle builds may still use these generated files.')
+    if (!downloadable) return related(refs('android'), 'Other Gradle builds may still use these files.')
     const uncertain = list.filter(r => !r.version)
     if (uncertain.length) return related(uncertain, 'The version can change or couldn’t be checked. You may still need this download.')
     // Limit negative evidence to replaceable, versioned downloads. A partial

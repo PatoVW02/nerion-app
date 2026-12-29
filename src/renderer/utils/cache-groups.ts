@@ -1,4 +1,4 @@
-import { byAmount, byEntrySize, bySize } from './cleanup-order'
+import { byAmount, byEntrySize, byPriority, bySize, type CleanupPriority } from './cleanup-order'
 import type { CacheActivity, CacheActivityRequest, CacheApp } from '../../shared/cache-activity'
 import type { StorageSuggestion } from '../../shared/cleanup-candidates'
 import { activeMatches, type SharedReview, type CacheEvidence } from './shared-cache-review'
@@ -29,7 +29,7 @@ export interface CacheGroup extends Owner {
   survey?: Pick<SharedReview, 'checked' | 'coverage'>
 }
 type CacheAdvice = {
-  tone: 'keep' | 'check' | 'suggested'
+  tone: CleanupPriority
   label: string
   detail: string
 }
@@ -38,6 +38,7 @@ export type ReviewedCacheItem = CacheItem & {
   active: ReturnType<typeof activeMatches>
 }
 export interface CacheReview extends CacheGroup {
+  priority: CleanupPriority
   items: ReviewedCacheItem[]
   status: 'idle' | 'running' | 'recent' | 'unknown' | 'shared' | 'keep'
   ageDays: number | null
@@ -48,8 +49,6 @@ export interface CacheReview extends CacheGroup {
   olderLinkedKB: number
   reviewFirst: ReviewedCacheItem[]
   reviewFirstKB: number
-  generated: ReviewedCacheItem[]
-  generatedKB: number
 }
 
 const shared: [RegExp, string][] = [
@@ -172,7 +171,6 @@ export function groupCaches(
     group.sizeKB += entry.sizeKB
     if (!blocked) group.availableKB += entry.sizeKB
   }
-  for (const group of groups.values()) group.items.sort(byEntrySize)
   return [...groups.values()]
 }
 
@@ -224,20 +222,19 @@ export function reviewCaches(groups: CacheGroup[], days: number, now = Date.now(
     const items = g.items.map(item => {
       const active = !item.blocked && !item.caution && item.evidence ? activeMatches(item.evidence, days, now) : []
       return { ...item, active, advice: cacheAdvice(item, g, status, active.length, days) }
-    })
+    }).sort((a, b) => byPriority(a.advice.tone, b.advice.tone) || byEntrySize(a, b))
     const olderShared = status === 'shared' ? items.filter(item =>
       !item.blocked && item.changed && item.changed > 0 && item.changed <= now / 1000 - days * 86400) : []
     const size = (rows: CacheItem[]) => rows.reduce((sum, i) => sum + i.entry.sizeKB, 0)
     const olderLinked = olderShared.filter(i => i.active.length > 0)
-    const generated = olderShared.filter(i => !i.active.length && i.evidence?.kind === 'generated')
     const reviewFirst = olderShared.filter(i => !i.active.length && i.evidence?.kind === 'unmatched' && i.guide.kind === 'download')
     return {
       ...g, items, status, ageDays, suggestedKB, olderShared, olderSharedKB: size(olderShared),
-      generated, generatedKB: size(generated),
+      priority: items[0]?.advice.tone ?? 'keep',
       olderLinked, olderLinkedKB: size(olderLinked), reviewFirst, reviewFirstKB: size(reviewFirst),
     }
   })
-  return result.sort(bySize)
+  return result.sort((a, b) => byPriority(a.priority, b.priority) || bySize(a, b))
 }
 
 // Use the same set for matching, measuring and drawing each row. Keep the full
@@ -251,10 +248,9 @@ export function visibleCacheGroups(reviews: CacheReview[], filter: string, query
       case 'first': items = group.reviewFirst; break
       case 'linked': items = group.items.filter(i => i.active.length); break
       case 'olderLinked': items = group.olderLinked; break
-      case 'generated': items = group.generated; break
       case 'older': items = group.olderShared; break
       case 'uncertain': {
-        const classified = new Set([...group.reviewFirst, ...group.generated, ...group.olderLinked])
+        const classified = new Set([...group.reviewFirst, ...group.olderLinked])
         items = group.olderShared.filter(i => !classified.has(i))
         break
       }
@@ -269,6 +265,7 @@ export function visibleCacheGroups(reviews: CacheReview[], filter: string, query
           evidence?.reason.toLowerCase().includes(term) || evidence?.matches.some(m => m.file.toLowerCase().includes(term)))) return []
     const amount = items === group.items ? group.sizeKB : items.reduce((sum, i) => sum + i.entry.sizeKB, 0)
     const linkedKB = items.reduce((sum, i) => sum + (i.active.length ? i.entry.sizeKB : 0), 0)
-    return [{ group, items, amount, linkedKB }]
+    const keepKB = items.reduce((sum, i) => sum + (i.advice.tone === 'keep' ? i.entry.sizeKB : 0), 0)
+    return [{ group, items, amount, linkedKB, keepKB, priority: items[0].advice.tone }]
   }).sort(byAmount)
 }

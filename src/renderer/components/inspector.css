@@ -115,16 +115,25 @@
   display: flex; align-items: center; gap: 10px; width: 100%; min-height: 60px; padding: 10px 10px;
   border-radius: 9px; text-align: left; position: relative;
 }
-.category-link + .category-link::before { content: ''; position: absolute; top: 0; left: 42px; right: 10px; height: 1px; background: var(--line); }
+.category-link + .category-link::before { content: ''; position: absolute; top: 0; left: 50px; right: 10px; height: 1px; background: var(--line); }
 .category-link:hover { background: var(--hover); }
 .category-link > svg { color: #898a97; margin-left: -5px; flex: none; }
-.category-symbol { width: 22px; display: grid; place-items: center; flex: none; color: var(--muted); }
-.category-link[data-selected=true] .category-symbol, .category-link:hover .category-symbol { color: var(--accent); }
+.category-link[data-category=standard] { --category-color: #68d7c4; }
+.category-link[data-category=caches] { --category-color: #80b8ff; }
+.category-link[data-category=projects] { --category-color: #bc9bff; }
+.category-link[data-category=downloads] { --category-color: #f5bc73; }
+.category-link[data-category=leftovers] { --category-color: #f49ebd; }
+.category-link[data-category=security] { --category-color: #ff9289; }
+.category-symbol {
+  width: 30px; height: 30px; display: grid; place-items: center; flex: none;
+  color: var(--category-color); border-radius: 8px; background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.category-link:hover .category-symbol { background: color-mix(in srgb, currentColor 20%, transparent); }
 .category-content { min-width: 0; flex: 1; }
 .category-content strong { display: block; font-size: 14px; font-weight: 550; letter-spacing: -.01em; }
 .category-content small, .category-size small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.35; }
 .category-size { flex: none; font-size: 14px; font-weight: 540; font-variant-numeric: tabular-nums; text-align: right; }
-.category-size small { color: var(--accent); font-weight: 450; }
+.category-size small { color: var(--category-color); font-weight: 450; }
 .category-note { padding: 14px var(--rail); line-height: 1.5; }
 .inspector-dock .limited-scan { margin-top: 7px; color: #eec280; }
 .tree-checkbox {
@@ -164,6 +173,7 @@
 .group-suggestion span { flex: 1; text-align: left; font-weight: 530; }
 .group-block + .group-block { border-top: 1px solid var(--line); }
 .group-heading { width: calc(100% + 14px); margin: 0 -7px; padding: 11px 7px; text-align: left; border-radius: 7px; }
+.group-heading[aria-expanded=true] { padding-bottom: 2px; }
 .group-heading > span:first-of-type { min-width: 0; flex: 1; }
 .group-heading > span:last-of-type { color: #e6e6ef; font-variant-numeric: tabular-nums; }
 .group-heading strong, .group-path { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -177,7 +187,13 @@
 .group-path { margin-bottom: 3px; color: var(--muted); direction: rtl; text-align: left; unicode-bidi: plaintext; }
 .group-caption { margin: 3px 0 0 23px; line-height: 1.4; }
 .group-evidence { padding-bottom: 6px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; font-size: 12px; }
-.group-evidence summary { padding: 4px 0; cursor: pointer; }
+.group-evidence summary {
+  display: flex; align-items: center; gap: 5px; min-height: 25px;
+  font-weight: 500; cursor: pointer; list-style: none;
+}
+.group-evidence summary::-webkit-details-marker { display: none; }
+.group-inside > .group-evidence { padding-bottom: 3px; }
+.group-inside > .group-evidence[open] { padding-bottom: 7px; }
 .group-evidence summary:hover { text-decoration: underline; }
 
 /* Isolate row rendering without estimating heights. Jumping to a distant
@@ -190,7 +206,7 @@
   min-height: 27px; color: var(--accent); font-weight: 500; border-radius: 5px;
 }
 .related-projects button:hover, .ai-answer summary:hover { background: var(--hover); }
-.related-projects button[aria-expanded=true] svg, .ai-answer details[open] svg { transform: rotate(90deg); }
+.group-evidence[open] > summary svg, .related-projects button[aria-expanded=true] svg, .ai-answer details[open] svg { transform: rotate(90deg); }
 .related-projects button span, .ai-answer summary span {
   color: var(--muted); font-weight: 450; font-variant-numeric: tabular-nums;
 }

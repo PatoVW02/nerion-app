@@ -8,7 +8,7 @@ import { buildCleanableTree, TreeNode } from '../utils/buildTree'
 import { isCriticalPath } from '../utils/criticalPaths'
 import { normalizeUiPath, pathParent } from '../utils/path'
 
-import { ArrowRight, Check, ChevronLeft, Info, Minus, Sparkles, X } from 'lucide-react'
+import { ArrowRight, Check, ChevronLeft, ChevronRight, Info, Minus, Sparkles, X } from 'lucide-react'
 import { CleanOverview, categories, type Category, type CategoryRow } from './CleanOverview'
 import { Downloads } from './Downloads'
 import { inDownloads, type DownloadReport } from '../../shared/downloads'
@@ -472,7 +472,7 @@ function SuspiciousRow({ item, checked, onToggle, onReveal, inspectedPath, onInf
           <p className="mt-0.5 text-[10px] leading-relaxed text-zinc-500">{item.summary}</p>
           <div className="mt-1 flex items-start gap-2">
             {(item.targetPath || item.evidence.length > 0) && <details className="group-evidence">
-              <summary>Evidence</summary>
+              <summary><ChevronRight size={14} aria-hidden />Evidence</summary>
               {item.targetPath && <p>Starts {item.targetPath}</p>}
               {item.evidence.map(entry => <p key={entry.code + entry.label}>{entry.detail ?? entry.label}</p>)}
             </details>}
@@ -581,7 +581,7 @@ export function SmartCleanPanel({
     return (report?.findings ?? []).flatMap(file => {
       const entry = indexed.get(file.path)
       return entry ? [{ entry, file }] : []
-    }).sort(byEntrySize)
+    }).sort((a, b) => Number(b.file.kind === 'duplicate') - Number(a.file.kind === 'duplicate') || byEntrySize(a, b))
   }, [report, downloadEntries])
   const downloadOptions = useMemo(() => downloadRows.map(row => row.entry), [downloadRows])
 
@@ -597,7 +597,11 @@ export function SmartCleanPanel({
 
   // App leftovers
   const [foundLeftovers, setLeftovers] = useState<AppLeftover[]>([])
-  const leftovers = useMemo(() => foundLeftovers.filter(item => !overlapsReview(item.path)).sort(bySize), [foundLeftovers, overlapsReview])
+  const leftovers = useMemo(() => {
+    const recommended = (item: AppLeftover) => item.confidence === 'recommended' && !isCriticalPath(item.path, homeDir)
+    return foundLeftovers.filter(item => !overlapsReview(item.path))
+      .sort((a, b) => Number(recommended(b)) - Number(recommended(a)) || bySize(a, b))
+  }, [foundLeftovers, overlapsReview, homeDir])
   const [leftoversLoading, setLeftoversLoading] = useState(true)
   const [leftoversIncomplete, setLeftoversIncomplete] = useState(false)
   const [selectedLeftovers, setSelectedLeftovers] = useState<Set<string>>(new Set())
@@ -908,26 +912,26 @@ export function SmartCleanPanel({
     const result: CategoryRow[] = []
     const count = (items: { path: string }[]) => items.filter(e => included.has(normalizeUiPath(e.path))).length
     const size = (items: { sizeKB: number }[]) => items.reduce((sum, e) => sum + e.sizeKB, 0)
-    if (systemEntries.length) result.push({ id: 'standard', amount: size(systemEntries),
+    if (systemEntries.length) result.push({ id: 'standard', priority: 'suggested', amount: size(systemEntries),
       description: standardSummary(systemEntries, homeDir), selected: count(standard) })
-    if (manual.length) result.push({ id: 'caches', amount: size(cacheGroups),
+    if (manual.length) result.push({ id: 'caches', priority: cacheGroups[0].priority, amount: size(cacheGroups),
       description: plural(cacheGroups.length, 'group'), selected: count(selectableCaches) })
-    if (projects.length) result.push({ id: 'projects', amount: size(projects),
+    if (projects.length) result.push({ id: 'projects', priority: projects[0].priority, amount: size(projects),
       description: plural(devEntries.length, 'folder'), selected: selectedDevCount })
-    if (downloadEntries.length) result.push({ id: 'downloads', amount: downloadOptions.length ? size(downloadOptions) : undefined,
+    if (downloadEntries.length) result.push({ id: 'downloads', priority: 'check', amount: downloadOptions.length ? size(downloadOptions) : undefined,
       description: checking ? 'Checking locally…' : failed ? 'Couldn’t check' : !report ? 'Check duplicates & installers'
         : downloadOptions.length ? plural(downloadOptions.length, 'file') + ' to review'
         : report.limited || downloadsPartial ? 'Partial check' : 'Nothing suggested', selected: count(downloadOptions) })
-    result.push({ id: 'leftovers', amount: leftovers.length ? size(leftovers) : undefined,
+    result.push({ id: 'leftovers', priority: selectableLeftovers.length ? 'suggested' : 'check', amount: leftovers.length ? size(leftovers) : undefined,
       description: leftoversLoading ? 'Checking for leftovers…' : leftoversIncomplete ? 'Partial results'
         : leftovers.length ? plural(leftovers.length, 'app') : 'None found', selected: selectedLeftovers.size })
-    result.push({ id: 'security', amount: isPremium && visibleSuspicious.length ? size(visibleSuspicious) : undefined,
+    result.push({ id: 'security', priority: 'check', amount: isPremium && visibleSuspicious.length ? size(visibleSuspicious) : undefined,
       description: !isPremium ? 'Premium' : securityAnalysis === 'disabled' ? 'Scan required'
         : securityAnalysis === null ? 'Checking…' : securityAnalysis === 'partial' ? 'Partial results'
         : visibleSuspicious.length ? plural(visibleSuspicious.length, 'finding') : 'No findings',
       selected: selectedSuspicious.size })
     return result.sort(byAmount)
-  }, [homeDir, downloadEntries, downloadsPartial, downloadOptions, report, checking, failed, systemEntries, standard, manual, cacheGroups, selectableCaches, projects, devEntries, selectedDevCount, leftovers,
+  }, [homeDir, downloadEntries, downloadsPartial, downloadOptions, report, checking, failed, systemEntries, standard, manual, cacheGroups, selectableCaches, projects, devEntries, selectedDevCount, leftovers, selectableLeftovers,
     leftoversLoading, leftoversIncomplete, selectedLeftovers, isPremium, securityAnalysis, visibleSuspicious, selectedSuspicious, included])
 
   const clearAll = () => {

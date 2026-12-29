@@ -61,7 +61,9 @@ describe('shared cache decisions', () => {
     const reviews = reviewCaches(groups, 90, now)
     const [g] = reviews
     expect(g).toMatchObject({ olderSharedKB: 600, olderLinkedKB: 200, suggestedKB: 0, reviewFirstKB: 200 })
-    expect(g.items[0].advice).toMatchObject({ label: 'Keep for active projects',
+    expect(g.items.map(i => i.advice.tone)).toEqual(['check', 'check', 'keep', 'keep'])
+    const linked = g.items.find(i => i.entry === fresh)!
+    expect(linked.advice).toMatchObject({ label: 'Keep for active projects',
       detail: expect.stringContaining('1 recently changed project lists Gradle 8.11.1.') })
     const view = (filter: string) => visibleCacheGroups(reviews, filter, '', new Set([unmatched.path]))[0]
     expect(view('all')).toMatchObject({ amount: 2500600, linkedKB: 2500200 })
@@ -75,7 +77,7 @@ describe('shared cache decisions', () => {
     const short = reviewCaches(groups, 14, now)
     expect(visibleCacheGroups(short, 'linked', '', new Set())).toEqual([])
     expect(short[0].items[0].advice.label).toBe('Check first')
-    expect(g.items[0].active).toHaveLength(1)
+    expect(linked.active).toHaveLength(1)
   })
 
   it('explains possible links without claiming a version match or a running build', () => {
@@ -189,16 +191,20 @@ describe('shared cache decisions', () => {
       { kind: 'gradle-part', path: part.path, changed: ago(120), version: '8.14.3', activity: 'idle' },
     ]
     const groups = () => reviewCaches(build().groups, 30, now)
-    expect(groups().map(g => g.generatedKB)).toEqual([200, 200])
+    const checks = () => visibleCacheGroups(groups(), 'uncertain', '', new Set())
+    expect(checks().map(g => g.amount)).toEqual([200, 200])
+    expect(checks().every(g => g.priority === 'check' && g.items[0].evidence?.kind === 'generated')).toBe(true)
+    expect(visibleCacheGroups(groups(), 'all', '', new Set()).flatMap(g => g.items)).toHaveLength(2)
     expect(groups().every(g => !g.suggestedKB && !g.reviewFirstKB && !g.olderLinkedKB)).toBe(true)
-    expect(reviewCaches(build().groups, 180, now).every(g => !g.generatedKB)).toBe(true)
+    expect(reviewCaches(build().groups, 180, now).every(g => !g.olderSharedKB)).toBe(true)
     expect(build().survey.forItem('PyInstaller', py).reason).toContain('Polars')
     data.incomplete = true
-    expect(groups().every(g => !g.generatedKB)).toBe(true)
+    expect(groups().every(g => g.items[0].evidence?.kind !== 'generated')).toBe(true)
     data.incomplete = false
     data.references.push({ path: repo + '/project.spec', tool: 'pyinstaller' })
     data.references[0].version = '8.14.3'
-    expect(groups().every(g => g.olderLinkedKB === 200 && !g.generatedKB)).toBe(true)
+    expect(groups().every(g => g.olderLinkedKB === 200)).toBe(true)
+    expect(checks()).toHaveLength(0)
     data.references.pop()
     data.references.push({ path: repo + '/requirements.txt', tool: 'python', libraries: ['Polars', 'XGBoost'] })
     expect(build().survey.forItem('PyInstaller', py).kind).toBe('related')

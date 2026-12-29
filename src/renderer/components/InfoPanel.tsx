@@ -127,7 +127,7 @@ export function InfoPanel({ entry, protection, homeDir, scanComplete, settingsOp
       {protection ? <section className="local-guidance" aria-label="Cleanup advice">
         <h3><LockKeyhole size={15} />{protection.title}</h3>
         <p>{protection.reason}</p>
-      </section> : <LocalGuidance entry={entry} homeDir={homeDir} scanComplete={scanComplete}
+      </section> : <LocalGuidance entry={entry} homeDir={homeDir}
         caution={caution} cache={cache} detail={inspection?.detail ?? dependencyDetail} />}
       {isPremium && !settingsOpen && <AnalysisSection key={entry.path} entry={entry} scanComplete={scanComplete} caution={caution} />}
       {!isPremium && <button type="button" className="ai-summary" onClick={onUpgrade}>

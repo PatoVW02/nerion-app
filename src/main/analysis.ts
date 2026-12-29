@@ -105,6 +105,7 @@ const simplerWords: Record<string, string> = {
   'local source changes': 'changes you made to the code',
   'directories': 'folders',
   'directory': 'folder',
+  'generated files': 'files made by an app or tool',
   'build artifacts': 'files created during a build',
   'build artifact': 'file created during a build',
   'build configuration': 'build setup',

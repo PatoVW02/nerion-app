@@ -108,7 +108,8 @@ Notes:
   Quit a supported app and choose **Recheck apps** to check its web caches.
   A new scan refreshes sizes. The total is measured storage, not a promise
   of space recovered.
-- **Smart Clean** lists categories, groups and files from largest to smallest.
+- **Smart Clean** shows suggestions first, then items to check, then items to
+  keep. Within each group, larger items appear first.
   Open a group to scroll through every matching item, including managed
   folders. Categories with no measured size come last. A size describes the items shown.
   The Review button only includes your selection. **Storage map** lets you
@@ -254,13 +255,14 @@ projects, files and activity together. The same list is available in **Info**.
   matching declaration among the checked projects. A Gradle distribution must
   include its unpacked directory and completion marker. Verify download access,
   offline needs, other checkouts and active builds before removing anything.
-- **Generated files** covers two narrowly recognized macOS cases. A PyInstaller
+- **Check first** also includes files a tool can make again. Look for these
+  under PyInstaller and Gradle alongside their other caches. A PyInstaller
   cache must have one recognized architecture and signing layout. Each binary
   must appear in its index, and other files or links disqualify the cache.
   A Gradle Wrapper fragment must be an incomplete ZIP with only an optional
   empty lock file and no unpacked distribution. Older items appear here only
   with adequate project coverage, no matching declaration and no open files
-  detected. These files may take time to regenerate or download.
+  detected. These files may take time to rebuild or download.
 - **Manual check** includes older references, mixed contents and ambiguous
   evidence. Missing workspace coverage, unreadable files, an unresolved
   version or an exceeded limit prevents an absence-based recommendation.
@@ -302,8 +304,12 @@ on the startup disk. A warning points to other gaps. Search by location or
 error, copy a path or choose **Show details** for the system message.
 A folder can have more than one message.
 
-On Mac, Nerion checks access from both the app and the scanner. Full Disk
-Access still leaves some folders private to macOS or a different account.
+Quick Scan and Deep Scan retry a busy or interrupted read once. If macOS
+blocks a personal folder and the access check confirms a restriction, Nerion
+offers to open **Files & Folders** or **Full Disk Access**. After changing
+access, reopen Nerion and scan again. You can dismiss the request. On Mac,
+Nerion checks access from both the app and the scanner. Some locations stay
+private to macOS or a different account even with Full Disk Access.
 When scanning a larger folder, Nerion leaves the list of open files in
 `/dev/fd` and paired device storage in `CoreDevice/DeviceFS` locked and
 doesn’t count them as local disk space.
@@ -315,11 +321,11 @@ If the Mac helper is missing or cannot finish checking, cleanup stops for that i
 
 **Info** puts the path, dates and file size below the item name. **Cleanup advice**
 works even with AI off. **AI summary** gives a short description. Open **Impact
-and checks** for the full answer, file names and model. Enable automatic explanations
+and checks** for the full answer and the names of files used. Enable automatic explanations
 in Settings or Info. Existing users must opt in once because the former setting
 only displayed a manual action. With Premium enabled, opening Info starts analysis
 after a short pause. It sends the selected path (home replaced by `~`), item
-metadata, scan status, local guidance, and counts and known project markers
+metadata, scan coverage for that item, local guidance, and counts and known project markers
 from up to 256 immediate children. No child listing is sent. Cloud analysis
 uses OpenAI gpt-6.2-sol through Nerion with storage disabled. The relay
 returns only the explanation fields purpose, impact and check.

@@ -12,7 +12,6 @@ export function SharedSummary({ reviews, older, show, filter }: {
   if (!survey || !older) return null
   const keep = reviews.reduce((s, g) => s + g.olderLinkedKB, 0)
   const first = reviews.reduce((s, g) => s + g.reviewFirstKB, 0)
-  const generated = reviews.reduce((s, g) => s + g.generatedKB, 0)
   if (survey.coverage === 'pending') return <p>Checking which projects use these files…</p>
   const row = (value: string, label: string, amount: number) => amount > 0 && <button
     type="button" className="shared-choice"
@@ -22,9 +21,8 @@ export function SharedSummary({ reviews, older, show, filter }: {
   </button>
   return <div className="shared-options">
     {row('first', 'No version match', first)}
-    {row('generated', 'Generated files', generated)}
+    {row('uncertain', 'Check first', older - keep - first)}
     {row('olderLinked', 'Keep for active projects', keep)}
-    {row('uncertain', 'Check manually', older - keep - first - generated)}
     <p className="mt-1">{survey.coverage === 'missing'
       ? 'Include Development projects in Quick Scan, or scan the project folder and its caches together.'
       : survey.coverage === 'partial' ? 'Nerion couldn’t check some project files. Review any versions it couldn’t match.'
@@ -40,7 +38,7 @@ type Details = { evidence: CacheEvidence; active: ReviewedCacheItem['active'] }
 export function CacheDetails({ evidence, active }: Details) {
   const [open, setOpen] = useState(false)
   if (!evidence.matches.length) return <details className="group-evidence">
-    <summary>Cache details</summary>
+    <summary><ChevronRight size={14} aria-hidden />Cache details</summary>
     {evidence.source && <p>{evidence.source}</p>}
     <p>{evidence.reason}</p>
   </details>

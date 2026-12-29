@@ -27,7 +27,7 @@ function cleanupAdvice(guide: StorageGuide | null, caution?: Caution, cache?: Re
   return guide?.impact ?? 'Check the contents and make sure you can get this item back.'
 }
 
-export function LocalGuidance({ entry, homeDir, scanComplete, caution, cache, detail }: Props & {
+export function LocalGuidance({ entry, homeDir, caution, cache, detail }: Omit<Props, 'scanComplete'> & {
   cache?: ReviewedCacheItem; detail?: string
 }) {
   const guide = withCaution(cache?.guide ?? storageGuide(entry.path, entry.isDir, homeDir), caution)
@@ -43,7 +43,6 @@ export function LocalGuidance({ entry, homeDir, scanComplete, caution, cache, de
         <span data-kind={kind}>{label}</span>
       </h3>
       <p>{advice}</p>
-      {!scanComplete && <p className="info-warning">Scan incomplete. The size may be too low.</p>}
       {entry.hardlinkDuplicate && <p className="info-warning">This file has another name. Removing it may free no space.</p>}
       {cache?.evidence && <CacheDetails evidence={cache.evidence} active={cache.active} />}
     </section>
@@ -62,7 +61,7 @@ export function AnalysisAnswer({ result }: { result: Extract<AnalysisResult, { o
       </summary>
       <p><strong>What could change</strong> · {impact}</p>
       <p><strong>Check first</strong> · {check}</p>
-      <small>{files.length > 0 && <>{files.join(' · ')} · </>}{result.model}</small>
+      {files.length > 0 && <small>{files.join(' · ')}</small>}
     </details>
   </div>
 }
