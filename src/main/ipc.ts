@@ -610,6 +610,8 @@ export async function findLeftoversInDir(
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function registerIpcHandlers(): void {
+  let startupItems: number | undefined
+
   // ── Scanner ──────────────────────────────────────────────────────────────
 
   ipcMain.on('scan-start', (event, request: string | string[] | { scanId: string; paths: string[] }) => {
@@ -643,9 +645,20 @@ export function registerIpcHandlers(): void {
     currentScanId = requestedScanId
     beginForegroundScan(requestedScanId)
 
+    const summaries: ScanSummaryV1[] = []
+    const keys = paths.map(root => createHash('sha256').update(root).digest('hex'))
+    let reportedRoots = -1
     const dispatcher = createBufferedEventSender<ScanEventV1>((events) => {
       if (currentScanId === requestedScanId && !event.sender.isDestroyed()) {
-        event.sender.send('scan-events', compactScanBatch(requestedScanId, events))
+        const batch = compactScanBatch(requestedScanId, events)
+        if (reportedRoots !== summaries.length) {
+          reportedRoots = summaries.length
+          batch.work = {
+            keys, finished: summaries.map(root => root.entryCount),
+            volumeItems: paths.length === 1 && paths[0] === '/' ? startupItems : undefined,
+          }
+        }
+        event.sender.send('scan-events', batch)
       }
     }, { maxBatchSize: 512 })
     const send = (event: ScanEventV1) => {
@@ -678,7 +691,6 @@ export function registerIpcHandlers(): void {
       return
     }
 
-    const summaries: ScanSummaryV1[] = []
     const seenHardlinks = new Set<string>()
     const suspiciousFindings = new Map<string, SuspiciousFinding>()
     const persistenceInspection = securityEnabled
@@ -1077,7 +1089,16 @@ export function registerIpcHandlers(): void {
   // of scan targets (which can overlap or live on an external disk).
   ipcMain.handle('get-drive-space', async () => {
     try {
-      const { blocks, bsize, bavail } = await statfs(os.homedir())
+      const { blocks, bsize, bavail, files, ffree } = await statfs(os.homedir())
+      // On a first startup-disk scan, APFS can give a rough count for the
+      // system and data volumes. Warm this alongside the home screen, never
+      // wait for it to start scanning, and prefer actual previous counts.
+      if (host === 'macos' && !startupItems && os.homedir().startsWith('/Users/') && files > ffree) {
+        void statfs('/').then(system => {
+          const count = files - ffree + (system.files - system.ffree)
+          if (system.files > system.ffree && Number.isSafeInteger(count)) startupItems = count
+        }).catch(() => {})
+      }
       const total = blocks * bsize
       const available = bavail * bsize
       if (!Number.isSafeInteger(total) || !Number.isSafeInteger(available) ||

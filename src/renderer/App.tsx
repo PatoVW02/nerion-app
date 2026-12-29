@@ -234,7 +234,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
   const quickScanPaths = useMemo(() => activeRoots?.map(r => r.path) ?? null, [activeRoots])
   const canRescan = canStartFileScan(initialDataState === 'ready', scanMode, configuredRoots.map(r => r.path))
 
-  const { tree, scanning, scannedCount, error, issues: scanIssues, summary: scanSummary, suspiciousFindings, removeEntries, cancelScan } = useTreeScanner(
+  const { tree, scanning, scannedCount, estimatedItems, error, issues: scanIssues, summary: scanSummary, suspiciousFindings, removeEntries, cancelScan } = useTreeScanner(
     rootPath,
     scanTrigger,
     quickScanPaths,
@@ -572,7 +572,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
 
   return (
     <div className="app-shell flex flex-col h-screen text-zinc-100 select-none overflow-hidden">
-      <Toolbar scanName={scanning ? scanName : null} scannedCount={scannedCount} onSettingsOpen={() => {
+      <Toolbar onSettingsOpen={() => {
         setSettingsRequestedTab(null)
         setSettingsOpen(true)
       }} />
@@ -731,6 +731,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
 
       {!options && (
         <BottomBar view={view} onView={switchView} scanning={scanning} scanName={scanName}
+          scannedCount={scannedCount} estimatedItems={estimatedItems}
           premium={isPremium} cleaning={smartCleanOpen} canRescan={canRescan}
           onScan={rescan} onCancelScan={cancelScan} onOptions={() => setOptions(true)}
           onSmartClean={handleSmartClean} />

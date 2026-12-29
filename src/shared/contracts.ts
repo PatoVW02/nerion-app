@@ -100,7 +100,15 @@ export type ScanEventV1 = ScanEntryV1 | ScanIssueV1 | ScanSuspiciousV1 | ScanSum
 // separator). Siblings can reuse it until the next prefix in the same batch.
 export type ScanRow = [name: string, sizeKB: number, isDir: boolean, hardlinkDuplicate: boolean, prefix?: string, latestChange?: number]
 export type ScanBatchItem = ScanRow | Exclude<ScanEventV1, ScanEntryV1>
+// Sent with the first batch and when a root finishes, never per entry.
+// Only the order of the roots matters. No paths are needed for prediction.
+export interface ScanWork {
+  keys: string[]
+  finished: number[]
+  volumeItems?: number
+}
 export interface ScanBatch {
+  work?: ScanWork
   scanId: string
   events: ScanBatchItem[]
 }

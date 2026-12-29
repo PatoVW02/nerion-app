@@ -16,19 +16,9 @@ function ScanGraphic() {
   </span>
 }
 
-function scanCount(count: number) {
+export function scanCount(count: number) {
   if (!count) return 'Reading folders…'
   return count.toLocaleString() + (count === 1 ? ' item checked' : ' items checked')
-}
-
-// Keep the status in the window frame, outside the map and its inspectors.
-// The count updates on each batch. Announce the scan name only once.
-export function ScanActivity({ scanName, scannedCount }: { scanName: string; scannedCount: number }) {
-  return <div className="scan-activity">
-    <span role="status">{scanName} in progress</span>
-    <span className="scan-sweep" aria-hidden="true" />
-    <span className="scan-count">{scanCount(scannedCount)}</span>
-  </div>
 }
 
 export function ScanningLoader({ folderName, onExplore, scannedCount }: {

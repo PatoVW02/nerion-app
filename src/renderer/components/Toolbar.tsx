@@ -1,20 +1,16 @@
 import React from 'react'
 import { HeaderFrame } from './HeaderFrame'
-import { ScanActivity } from './ScanningLoader'
 
 interface ToolbarProps {
-  scanName: string | null
-  scannedCount: number
   onSettingsOpen: () => void
 }
 
-export function Toolbar({ scanName, scannedCount, onSettingsOpen }: ToolbarProps) {
+export function Toolbar({ onSettingsOpen }: ToolbarProps) {
   return (
     <HeaderFrame className="scan-toolbar justify-between">
       <span className="text-zinc-200 text-sm font-semibold tracking-tight select-none">
         Nerion
       </span>
-      {scanName && <ScanActivity scanName={scanName} scannedCount={scannedCount} />}
       <button
         type="button"
         aria-label="Open Settings" title="Settings"

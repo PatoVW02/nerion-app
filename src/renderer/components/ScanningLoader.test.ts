@@ -6,12 +6,9 @@ import { ScanningLoader } from './ScanningLoader'
 import { Toolbar } from './Toolbar'
 
 const noop = () => {}
-function titleBar(scanName: string | null, scannedCount = 0) {
-  return renderToStaticMarkup(createElement(Toolbar, { scanName, scannedCount, onSettingsOpen: noop }))
-}
-function controls(scanName: string, view: 'overview' | 'map', scanning: boolean) {
+function controls(scanName: string, view: 'overview' | 'map', scanning: boolean, scannedCount = 0) {
   return renderToStaticMarkup(createElement(BottomBar, {
-    scanName, view, scanning, canRescan: true, premium: true, cleaning: false,
+    scanName, view, scanning, scannedCount, estimatedItems: null, canRescan: true, premium: true, cleaning: false,
     onView: noop, onScan: noop, onCancelScan: noop, onOptions: noop, onSmartClean: noop,
   }))
 }
@@ -25,28 +22,29 @@ describe('scan activity', () => {
   afterAll(() => { vi.unstubAllGlobals() })
 
   it.each(['Quick Scan', 'Deep Scan'])('keeps %s visible and cancellable in either view', scanName => {
-    const title = titleBar(scanName)
-    expect(title).toContain('role="status">' + scanName + ' in progress')
-    expect(title).toContain('scan-sweep')
+    const title = renderToStaticMarkup(createElement(Toolbar, { onSettingsOpen: noop }))
     expect(title).toContain('Open Settings')
-    expect(titleBar(null, 203)).not.toMatch(/in progress|scan-sweep|items checked/)
+    expect(title).not.toMatch(/progressbar|in progress|items checked/)
     for (const view of ['overview', 'map'] as const) {
       const running = controls(scanName, view, true)
-      expect(running).toContain('role="timer"')
+      expect(running).toContain('role="progressbar"')
+      expect(running).toContain('aria-label="' + scanName + ' progress"')
+      expect(running).toContain('Estimating…')
       expect(running).toContain('Cancel scan')
-      expect(running).not.toMatch(/Scan again|in progress/)
+      expect(running).not.toMatch(/Scan again|aria-valuenow/)
       const idle = controls(scanName, view, false)
-      expect(idle).not.toMatch(/in progress|role="timer"|Cancel scan/)
+      expect(idle).not.toMatch(/progressbar|Estimating|Cancel scan|scan-live/)
       expect(idle).toContain('Scan again')
     }
   })
 
-  it('keeps the changing count outside the screen reader announcement', () => {
-    expect(titleBar('Quick Scan')).toContain('Reading folders…')
-    expect(titleBar('Quick Scan', 1)).toContain('1 item checked')
-    const title = titleBar('Deep Scan', 203)
-    expect(title).toContain('203 items checked')
-    expect(title).not.toMatch(/aria-valuenow|aria-live|role="status">[^<]*203/)
+  it('keeps the count out of the announcement and handles single items', () => {
+    expect(controls('Quick Scan', 'map', true)).toContain('Reading folders…')
+    expect(controls('Quick Scan', 'map', true, 1)).toContain('1 item checked')
+    const live = controls('Deep Scan', 'overview', true, 203)
+    expect(live).toContain('203 items checked')
+    expect(live).toMatch(/role="status">Deep Scan.*?in progress/)
+    expect(live).not.toMatch(/aria-live|role="status">[^<]*203/)
   })
 
   it('offers exploration from the running overview without repeating the count', () => {

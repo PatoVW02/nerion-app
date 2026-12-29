@@ -1,5 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { DiskEntry, type ScanIssue, type ScanSummaryV1, type SuspiciousFinding } from '../types'
+import { ScanTotals } from '../utils/scan-progress'
 import { ScanTree } from '../utils/scan-tree'
 import { isSameOrDescendantPath, normalizeUiPath } from '../utils/path'
 import { CANCELLED_SCAN_WARNING, resolveScanTargets, scanCompletionWarning } from '../utils/scan-state'
@@ -10,6 +11,7 @@ export interface TreeScanState {
   tree: TreeMap
   scanning: boolean
   scannedCount: number
+  estimatedItems: number | null
   error: string | null
   issues: ScanIssue[]
   summary: ScanSummaryV1 | null
@@ -38,7 +40,7 @@ export function useTreeScanner(
   const [state, setState] = useState<Omit<TreeScanState, 'removeEntries' | 'cancelScan'>>({
     tree: new Map(),
     scanning: false,
-    scannedCount: 0,
+    scannedCount: 0, estimatedItems: null,
     error: null,
     issues: [],
     summary: null,
@@ -123,7 +125,7 @@ export function useTreeScanner(
     scanIssues.current = []
     suspiciousFindings.current = new Map()
     if (!rootPath) {
-      setState({ tree: new Map(), scanning: false, scannedCount: 0, error: null, issues: [], summary: null, suspiciousFindings: [] })
+      setState({ tree: new Map(), scanning: false, scannedCount: 0, estimatedItems: null, error: null, issues: [], summary: null, suspiciousFindings: [] })
       return
     }
 
@@ -131,9 +133,10 @@ export function useTreeScanner(
     if (batchTimer.current) clearTimeout(batchTimer.current)
     batchTimer.current = null
 
-    setState({ tree: new Map(), scanning: true, scannedCount: 0, error: null, issues: [], summary: null, suspiciousFindings: [] })
+    setState({ tree: new Map(), scanning: true, scannedCount: 0, estimatedItems: null, error: null, issues: [], summary: null, suspiciousFindings: [] })
     window.electronAPI.removeScanListeners()
 
+    let totals: ScanTotals | undefined
     function flushBatch(finalScan: boolean, finalError: string | null = null, summary: ScanSummaryV1 | null = null) {
       batchTimer.current = null
       const tree = finalScan ? internalTree.current.finish() : internalTree.current.snapshot(visiblePaths.current)
@@ -141,6 +144,7 @@ export function useTreeScanner(
         tree,
         scanning: !finalScan,
         scannedCount: pendingCount.current,
+        estimatedItems: totals?.expected ?? null,
         error: finalError,
         issues: [...scanIssues.current],
         summary,
@@ -153,8 +157,9 @@ export function useTreeScanner(
       batchTimer.current = setTimeout(() => flushBatch(false), 250)
     }
 
-    const unsubscribe = window.electronAPI.onScanBatch(({ scanId, events }) => {
+    const unsubscribe = window.electronAPI.onScanBatch(({ scanId, events, work }) => {
       if (scanId !== activeScanId.current) return
+      if (work) (totals ??= new ScanTotals()).update(work)
       for (const event of events) {
         if (Array.isArray(event)) {
           internalTree.current.add(event)
@@ -167,6 +172,7 @@ export function useTreeScanner(
           activeScanId.current = null
           if (batchTimer.current) clearTimeout(batchTimer.current)
           flushBatch(true, scanCompletionWarning(event), event)
+          totals?.remember(event)
           return
         }
       }

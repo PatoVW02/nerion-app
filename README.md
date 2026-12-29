@@ -82,8 +82,16 @@ Notes:
 - **Start Quick Scan** checks the folders listed under **Edit folders**. Open
   **Overview** for the largest locations. Their sizes include files worth
   keeping. Available space on the home screen comes from the home drive.
-- During **Quick Scan** and **Deep Scan**, the top bar shows the running scan
-  and how many items Nerion has checked. Choose **Explore storage map** to
+- During **Quick Scan** and **Deep Scan**, the line above the bottom controls
+  shows estimated progress. The time left updates once a second using recent
+  scan speed. For a first startup disk scan on a Mac, Nerion can use the disk's
+  item count as a rough guide. When there’s no reliable total, the line moves
+  while the count updates. Hover over the status to see elapsed time.
+- Nerion remembers the last item count and day for up to 64 scan locations
+  on this device. It uses a hash of each location instead of saving its path
+  in this estimate history and ignores counts over 30 days old. Cancelled
+  scans and failed locations do not replace these counts.
+- Choose **Explore storage map** to
   browse while sizes update. You can zoom, open a folder or view smaller items
   without stopping the scan. Switch to **Overview** and back while scanning
   to return to the same folder, filter and zoom. With Reduce Motion on, the
