@@ -1,12 +1,77 @@
 import { describe, expect, it } from 'vitest'
 import type { DiskEntry } from '../types'
-import { mapLayout, share } from './storage-map'
+import { mapLayout, share, tileGap } from './storage-map'
 
 function items(...sizes: number[]): DiskEntry[] {
   return sizes.map((sizeKB, i) => ({ path: '/test/' + i, name: String(i), sizeKB, isDir: i % 2 === 0 }))
 }
 
 describe('storage map', () => {
+  const project = items(11219763, 674304, 1638, 200, 72, 28, 28, 16, 8, 4, 4, 4, 4)
+
+  it('leaves well-spaced tiles, equal sizes, and an empty viewport alone', () => {
+    for (const data of [items(), items(5), items(800, 200), items(24, 24, 24, 24)]) {
+      const auto = mapLayout(data, 820, 550)
+      expect(auto.detail).toBe(0)
+      expect(auto.blocks).toEqual(mapLayout(data, 820, 550, 0).blocks)
+    }
+    expect(mapLayout(project, 0, 0).blocks).toEqual([])
+  })
+
+  it('fits the smallest project files while keeping actual sizes, order, ties and pointer hits', () => {
+    const before = project.map(e => e.sizeKB)
+    for (const [w, h] of [[325, 580], [384, 595], [782, 594], [1100, 720]]) {
+      const auto = mapLayout(project, w, h)
+      const actual = mapLayout(project, w, h, 0)
+      expect(auto.total).toBe(actual.total)
+      expect(auto.detail).toBeGreaterThan(0)
+      expect(auto.detail).toBeLessThan(1)
+      expect(auto.blocks).toEqual(mapLayout(project, w, h, auto.detail).blocks)
+      expect(auto.blocks).toHaveLength(project.length)
+      const fits = (b: typeof auto.blocks[number]) => Math.min(b.w, b.h) - 2 * tileGap(b) >= 32 &&
+        Math.max(b.w, b.h) - 2 * tileGap(b) >= 60
+      expect(auto.blocks.every(fits)).toBe(true)
+      expect(mapLayout(project, w, h, auto.detail - .05).blocks.every(fits)).toBe(false)
+      const areas = auto.blocks.map(b => b.w * b.h)
+      for (const [i, b] of auto.blocks.entries()) {
+        expect(auto.at(b.x + b.w / 2, b.y + b.h / 2)).toBe(i)
+        if (i === 0) continue
+        if (before[i] === before[i - 1]) expect(areas[i]).toBeCloseTo(areas[i - 1], 6)
+        else expect(areas[i]).toBeLessThan(areas[i - 1])
+      }
+    }
+    expect(project.map(e => e.sizeKB)).toEqual(before)
+  })
+
+  it('responds to panel space and folder contents while respecting manual settings', () => {
+    expect(mapLayout(project, 384, 595).detail).toBeGreaterThan(mapLayout(project, 1100, 720).detail)
+    // The second tile is 31 px tall after its gap at 595, and 32 px at 620.
+    expect(mapLayout(project.slice(0, 2), 384, 595).detail).toBe(.05)
+    expect(mapLayout(project.slice(0, 2), 384, 620).detail).toBe(0)
+    for (const setting of [0, .37, 1]) {
+      expect(mapLayout(project, 384, 595, setting).detail).toBe(setting)
+      expect(mapLayout(project.slice(1), 1100, 720, setting).detail).toBe(setting)
+    }
+  })
+
+  it('measures thin strips, not just tile area', () => {
+    const pair = items(1000, 10)
+    const exact = mapLayout(pair, 800, 500, 0)
+    expect(exact.blocks[1].w * exact.blocks[1].h).toBeGreaterThan(60 * 32)
+    expect(mapLayout(pair, 800, 500).detail).toBeGreaterThan(0)
+  })
+
+  it('enlarges the tail of a dense folder without flattening the rest', () => {
+    const data = Array.from({ length: 35000 }, (_, i) => ({ path: '/' + i, isDir: false, name: String(i), sizeKB: 35000 - i }))
+    const auto = mapLayout(data, 1280, 768)
+    expect(auto.detail).toBeGreaterThan(0)
+    expect(auto.detail).toBeLessThan(.5)
+    expect(auto.blocks.length).toBe(data.length)
+    const last = auto.blocks.at(-1)!
+    expect(last.w * last.h).toBeGreaterThan(1280 * 768 / auto.total)
+    expect(auto.at(last.x + last.w / 2, last.y + last.h / 2)).toBe(data.length - 1)
+  })
+
   it('packs the full folder at true proportions including subpixel files', () => {
     const data = items(100000, 200, 1)
     const { blocks, total, at } = mapLayout(data, 800, 540, 0)

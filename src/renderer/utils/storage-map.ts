@@ -16,26 +16,100 @@ export function share(size: number, total: number) {
   return Number(percent.toFixed(1)) + '%'
 }
 
-// Squarify the complete, size-sorted folder. Keep fractional edges until
-// paint so tiny entries still contribute their share. Detail compresses
-// size differences but always gives larger files more room.
-export function mapLayout(entries: readonly DiskEntry[], width: number, height: number, detail: number) {
-  const blocks: MapRect[] = []
-  const bands: Band[] = []
+// Shrink the gutter with the tile. Auto measures the clickable area left
+// after painting the same gutter in the DOM and on the canvas.
+export function tileGap(rect: MapRect) {
+  return Math.min(3, rect.w * .04, rect.h * .04)
+}
+
+const DETAIL_STEPS = 20
+const TILE_LENGTH = 60
+const TILE_WIDTH = 32
+const TARGET_AREA = TILE_LENGTH * TILE_WIDTH
+
+// Null follows the folder and viewport. A numeric override, including zero,
+// stays at the requested setting even when a scan batch changes the sizes.
+export function mapLayout(entries: readonly DiskEntry[], width: number, height: number, detail: number | null = null) {
   const count = entries.length
   const total = entries.reduce((sum, entry) => sum + entry.sizeKB, 0)
-  if (width <= 0 || height <= 0 || !total) return { blocks, total, at: () => -1 }
+  if (width <= 0 || height <= 0 || !total) return { blocks: [] as MapRect[], total, detail: 0, at: () => -1 }
+
+  // Blend each file's actual share with its share at maximum detail. Both
+  // are increasing functions of bytes, so order and ties survive zooming.
+  // The displayed sizes and percentages always use the original entries.
+  const smallest = entries[count - 1].sizeKB
+  const uniform = entries[0].sizeKB === smallest
+  const weights = new Float64Array(count)
+  let expanded: Float64Array | undefined
+  function expandedShares() {
+    if (expanded) return expanded
+    expanded = new Float64Array(count)
+    let sum = 0
+    for (let i = 0; i < count; i++) {
+      expanded[i] = entries[i].sizeKB ** .15
+      sum += expanded[i]
+    }
+    for (let i = 0; i < count; i++) expanded[i] /= sum
+    return expanded
+  }
+  function layout(level: number) {
+    if (!level) {
+      for (let i = 0; i < count; i++) weights[i] = entries[i].sizeKB / total
+    } else {
+      const shares = expandedShares()
+      const actual = (1 - level) / total
+      for (let i = 0; i < count; i++) weights[i] = actual * entries[i].sizeKB + level * shares[i]
+    }
+    return { ...pack(weights, width, height), total, detail: level }
+  }
+  if (uniform) return layout(0)
+  if (detail !== null) return layout(Math.min(1, Math.max(0, detail)))
+
+  // In a dense folder a full-size target for every entry is impossible.
+  // Aim for a quarter of the average tile area, retaining most of the
+  // original scale. Use one layout, even for tens of thousands of entries.
+  if (count > MAP_CONTROLS) {
+    const target = Math.min(TARGET_AREA / (width * height), .25 / count)
+    const raw = smallest / total
+    if (raw >= target) return layout(0)
+    const gain = expandedShares()[count - 1] - raw
+    return layout(gain > 0 ? Math.min(.35, Math.ceil((target - raw) / gain * DETAIL_STEPS) / DETAIL_STEPS) : 0)
+  }
+
+  // Aim for a 60 × 32 tile in either orientation, up to a quarter of
+  // the average area available per item if the window is crowded.
+  // Test real shapes. A long thin strip can have ample area and still be
+  // hard to hit. Repacking can change axes, so a binary search can skip fits.
+  const room = Math.min(1, Math.sqrt(width * height / (count * 4 * TARGET_AREA)))
+  let best = layout(0)
+  let bestFit = -1
+  for (let i = 0; i <= DETAIL_STEPS; i++) {
+    const candidate = i === 0 ? best : layout(i / DETAIL_STEPS)
+    let fit = 1
+    for (const box of candidate.blocks) {
+      const gap = 2 * tileGap(box)
+      const length = Math.max(box.w, box.h) - gap
+      const thickness = Math.min(box.w, box.h) - gap
+      fit = Math.min(fit, length / (TILE_LENGTH * room), thickness / (TILE_WIDTH * room))
+    }
+    if (fit >= 1) return candidate
+    if (fit > bestFit) {
+      best = candidate
+      bestFit = fit
+    }
+  }
+  return best
+}
+
+// Squarify the complete, size-sorted folder. Keep fractional edges until
+// paint so tiny entries still contribute their share.
+function pack(sizes: Float64Array, width: number, height: number) {
+  const blocks: MapRect[] = []
+  const bands: Band[] = []
+  const count = sizes.length
   const aspect = 1.4
   const fullWidth = width / aspect
-  const area = fullWidth * height
-  const power = 1 - .85 * Math.min(1, Math.max(0, detail))
-  const sizes = new Float64Array(count)
-  let weight = 0
-  for (let i = 0; i < count; i++) {
-    sizes[i] = power === 1 ? entries[i].sizeKB : entries[i].sizeKB ** power
-    weight += sizes[i]
-  }
-  const scale = area / weight
+  const scale = fullWidth * height
   let x = 0, y = 0
   while (blocks.length < count) {
     const column = fullWidth - x >= height - y
@@ -89,5 +163,5 @@ export function mapLayout(entries: readonly DiskEntry[], width: number, height: 
     return lo
   }
 
-  return { blocks, total, at }
+  return { blocks, at }
 }

@@ -2,18 +2,13 @@ import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'rea
 import { Minus, Plus, RotateCcw } from 'lucide-react'
 import type { DiskEntry } from '../types'
 import { formatSize } from '../utils/format'
-import { MAP_CONTROLS, mapLayout, share, type MapRect } from '../utils/storage-map'
+import { MAP_CONTROLS, mapLayout, share, tileGap } from '../utils/storage-map'
 import { normalizeUiPath } from '../utils/path'
 import { MapItem, type MapActions } from './MapItems'
 
 interface MapProps {
   entries: DiskEntry[]
   actions: MapActions
-}
-
-// Shrink the gutter with the tile. A constant gap would erase small files.
-function gap(rect: MapRect) {
-  return Math.min(3, rect.w * .04, rect.h * .04)
 }
 
 const shades = ['#315996', '#316788', '#554f97', '#236767', '#3c5475']
@@ -26,7 +21,8 @@ export function MapCanvas({ entries, actions }: MapProps) {
   const ref = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [dims, setDims] = useState({ w: 0, h: 0 })
-  const [detail, setDetail] = useState(0)
+  const [manualDetail, setManualDetail] = useState<number | null>(null)
+  const automatic = manualDetail === null
   useLayoutEffect(() => {
     const node = ref.current
     if (!node) return
@@ -38,13 +34,14 @@ export function MapCanvas({ entries, actions }: MapProps) {
     return () => observer.disconnect()
   }, [])
   const { w, h } = dims
-  const { blocks, total, at } = useMemo(() => mapLayout(entries, w, h, detail), [entries, w, h, detail])
+  const { blocks, total, at, detail } = useMemo(
+    () => mapLayout(entries, w, h, manualDetail), [entries, w, h, manualDetail])
   // When even the largest tile is tiny, use the canvas throughout.
   const controls = blocks.length > MAP_CONTROLS && blocks[0].w * blocks[0].h < 22 * 22 ? 0 : MAP_CONTROLS
   const { active, selectedPaths, partialPaths } = actions
   const activeIndex = active ? entries.indexOf(active) : -1
   const activeBox = blocks[activeIndex]
-  const canZoom = h >= 120 && entries.length > 1 && entries[0].sizeKB !== entries.at(-1)?.sizeKB
+  const canZoom = entries.length > 1 && entries[0].sizeKB !== entries.at(-1)?.sizeKB
 
   // Paint very large folders once per layout or selection change. Hover
   // moves a single outline, without repainting every file or reading disk.
@@ -58,7 +55,7 @@ export function MapCanvas({ entries, actions }: MapProps) {
     context.scale(ratio, ratio)
     for (let i = controls; i < blocks.length; i++) {
       const rect = blocks[i]
-      const space = gap(rect)
+      const space = tileGap(rect)
       const entry = entries[i]
       const selected = selectedPaths.size && selectedPaths.has(entry.path)
       const partial = !selected && partialPaths.size && entry.isDir && partialPaths.has(normalizeUiPath(entry.path))
@@ -77,7 +74,7 @@ export function MapCanvas({ entries, actions }: MapProps) {
   }
 
   function step(delta: number) {
-    setDetail(value => Math.max(0, Math.min(1, Math.round((value + delta) * 10) / 10)))
+    setManualDetail(Math.max(0, Math.min(1, Math.round((detail + delta) * 100) / 100)))
   }
 
   return <>
@@ -92,17 +89,20 @@ export function MapCanvas({ entries, actions }: MapProps) {
         </>}
       </div>
       {canZoom && <div className="map-detail">
-        {detail > 0 ? <button type="button" className="map-reset" onClick={() => setDetail(0)}
-          aria-label="Restore proportional sizes" title="Restore proportional sizes">
-          <RotateCcw size={12} /><span>Reset</span>
-        </button> : <span>Detail</span>}
+        <button type="button" className="map-auto" aria-pressed={automatic} aria-label="Automatic detail"
+          title={automatic ? 'Auto adjusts small items to fit. Click for exact proportions.' : 'Adjust detail automatically'}
+          onClick={() => setManualDetail(automatic ? 0 : null)}>Auto</button>
         <button type="button" disabled={!detail} onClick={() => step(-.1)} aria-label="Reduce detail"
           title="Reduce detail"><Minus size={14} /></button>
         <input type="range" aria-label="Disk map zoom" title="Enlarge smaller items" min={0} max={1} step={.01}
-          aria-valuetext={detail ? Math.round(detail * 100) + '% detail, smaller items enlarged' : 'Proportional sizes'}
-          value={detail} onChange={e => setDetail(Number(e.target.value))} />
+          aria-valuetext={(automatic ? 'Automatic, ' : '') + (detail ? Math.round(detail * 100) + '% detail, smaller items enlarged' : 'Proportional sizes')}
+          value={detail} onChange={e => setManualDetail(Number(e.target.value))} />
         <button type="button" disabled={detail >= 1} onClick={() => step(.1)} aria-label="Enlarge smaller items"
           title="Enlarge smaller items"><Plus size={14} /></button>
+        <button type="button" className="map-reset" onClick={() => setManualDetail(0)} disabled={!detail}
+          aria-label="Restore proportional sizes" title="Restore proportional sizes">
+          <RotateCcw size={13} />
+        </button>
       </div>}
     </header>
     <div className="map-stage" aria-label="Storage by size" role="group" ref={ref}>
@@ -119,7 +119,7 @@ export function MapCanvas({ entries, actions }: MapProps) {
           if (entry) actions.onContextMenu(entry, e.clientX, e.clientY)
         }} />}
       {blocks.slice(0, controls).map((box, i) => {
-        const space = gap(box)
+        const space = tileGap(box)
         const width = box.w - space * 2, height = box.h - space * 2
         return <MapItem key={entries[i].path} entry={entries[i]} layout="block" actions={actions} total={total}
           style={{ left: box.x + space, top: box.y + space, width, height,

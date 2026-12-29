@@ -116,12 +116,14 @@ Notes:
   The Review button only includes your selection. **Storage map** lets you
   browse manually. Open a folder to look inside, or use the info button to
   see details. Select files individually to prepare a manual review.
-- In **Storage map**, every file and folder gets a block sized by disk use.
-  Hover over a small block to see its name and size, or find it in the list.
-  **Detail** gives smaller blocks more room without changing the measured sizes.
-  **Reset** restores the original proportions. A blue minus means items inside
-  that folder are selected. Hover over a shortened folder name in the path to
-  see its full name.
+- In **Storage map**, **Auto** gives small files more room when needed.
+  It adapts to the folder and the space available. Larger files still have
+  larger blocks. Sizes and percentages always show actual disk use.
+  Hover over a block for details or find the item in the list. Use the slider
+  or **−** and **+** to set detail by hand. The reset arrow restores exact
+  proportions. Choose **Auto** to resume automatic sizing.
+  A blue minus on a folder means some items inside are selected.
+  Hover over a shortened folder name in the path to see its full name.
 - **Start Deep Scan** opens the map directly. Choose a folder first to narrow
   the search. **Scan options** lets you change scope or go back to the
   current results. Starting another scan replaces the previous selection.
