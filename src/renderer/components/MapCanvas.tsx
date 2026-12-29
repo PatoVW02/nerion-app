@@ -31,6 +31,8 @@ export function MapCanvas({ entries, actions, smaller, openSmaller, back, filter
     const node = ref.current
     if (!node) return
     const observer = new ResizeObserver(([entry]) => {
+      // A hidden map has no size. Keep its grid and scroll position until it returns.
+      if (!entry.contentRect.width || !entry.contentRect.height) return
       setDims({ w: Math.floor(entry.contentRect.width), h: Math.floor(entry.contentRect.height) })
     })
     observer.observe(node)

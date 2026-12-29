@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useRef, useEffect } from 'react'
+import { memo, type ReactElement, useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { Toolbar } from './components/Toolbar'
 import { BottomBar } from './components/BottomBar'
 import { Breadcrumb } from './components/Breadcrumb'
@@ -110,6 +110,12 @@ export function App() {
     window.electronAPI.markOnboardingComplete().then(() => setOnboardingDone(true)).catch(() => {})
   }} />
 }
+
+// While Overview is visible, keep the last map mounted without laying it
+// out for every scanner batch. Quick Scan starts with no map to preserve.
+const ScanMap = memo(function ScanMap({ children }: { children: ReactElement | null }) {
+  return children
+}, (_, next) => next.children === null)
 
 function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup: () => void; onDismiss: () => void }) {
   const MODAL_SWITCH_DELAY_MS = 200
@@ -610,25 +616,32 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
                 setView('map')
                 handleNavigate(entry)
               }} />
-          ) : (
-            <TreemapView
-              protectionFor={protectionFor} issues={scanIssues} protectedOnly={protectedOnly} summary={scanSummary} windows={platform === 'windows'}
-              entries={currentEntries}
-              homeDir={homeDir}
-              virtualRoot={!!activeRoots && stack.length === 1}
-              scanning={scanning}
-              scanningPath={activeRoots && stack.length === 1 ? scope : currentPath ?? undefined}
-              error={error}
-              selectedPaths={selectedPathsSet}
-              onNavigate={handleNavigate}
-              onInfo={openInfo}
-              onContextMenu={handleContextMenu}
-              onToggleSelect={handleSelectEntry}
-              onBatchToggle={handleBatchToggle}
-              selectedEntries={selectedEntries}
-              onDeselect={() => setSelectedPaths(new Map())}
-              onContinue={handleOpenDeleteReview}
-            />
+          ) : null}
+          {!options && (view === 'map' || scanning) && (
+            <div className={view === 'map' ? 'contents' : 'hidden'}>
+              <ScanMap key={scanTrigger}>
+                {view === 'map' ? (
+                  <TreemapView
+                    protectionFor={protectionFor} issues={scanIssues} protectedOnly={protectedOnly} summary={scanSummary} windows={platform === 'windows'}
+                    entries={currentEntries}
+                    homeDir={homeDir}
+                    virtualRoot={!!activeRoots && stack.length === 1}
+                    scanning={scanning}
+                    scanningPath={activeRoots && stack.length === 1 ? scope : currentPath ?? undefined}
+                    error={error}
+                    selectedPaths={selectedPathsSet}
+                    onNavigate={handleNavigate}
+                    onInfo={openInfo}
+                    onContextMenu={handleContextMenu}
+                    onToggleSelect={handleSelectEntry}
+                    onBatchToggle={handleBatchToggle}
+                    selectedEntries={selectedEntries}
+                    onDeselect={() => setSelectedPaths(new Map())}
+                    onContinue={handleOpenDeleteReview}
+                  />
+                ) : null}
+              </ScanMap>
+            </div>
           )}
         </div>
 

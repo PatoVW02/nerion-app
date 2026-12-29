@@ -85,7 +85,9 @@ Notes:
 - During **Quick Scan** and **Deep Scan**, the top bar shows the running scan
   and how many items Nerion has checked. Choose **Explore storage map** to
   browse while sizes update. You can zoom, open a folder or view smaller items
-  without stopping the scan. With Reduce Motion on, the count and time still update.
+  without stopping the scan. Switch to **Overview** and back while scanning
+  to return to the same folder, filter and zoom. With Reduce Motion on, the
+  count and time still update.
 - **Review caches** (or **Review temporary files** on Windows) opens the
   Premium review for eligible items in your app cache or temporary folder.
   It skips incomplete candidates, flagged items, downloads, logs, Trash and

@@ -172,7 +172,9 @@ export function TreemapView({
   useLayoutEffect(() => {
     const element = listViewportRef.current
     if (!element) return
-    const observer = new ResizeObserver(([entry]) => setListViewportHeight(entry.contentRect.height))
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.height) setListViewportHeight(entry.contentRect.height)
+    })
     observer.observe(element)
     setListViewportHeight(element.clientHeight)
     return () => observer.disconnect()
@@ -183,7 +185,7 @@ export function TreemapView({
   const term = query.trim().toLocaleLowerCase()
   useEffect(() => {
     const find = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'f' ||
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'f' || !search.current?.getClientRects().length ||
           document.querySelector('[role="dialog"], .settings-surface') ||
           (event.target instanceof Element && event.target.closest('input,textarea,[contenteditable=true]'))) return
       event.preventDefault()
