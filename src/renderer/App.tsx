@@ -618,15 +618,9 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
             <ScanOverview homeDir={homeDir} scanName={scanName} scope={scope} scanning={scanning} scannedCount={scannedCount}
               summary={scanSummary} issues={scanIssues} protectedOnly={protectedOnly} entries={rootEntries} temporary={quickReview}
               coverage={coverage} onBreakdown={() => setShowCaches(true)}
-              categories={[
-                ...(downloadEntries.length ? ['Downloads'] : []),
-                ...(cacheEntries.length ? ['Build & app caches'] : []),
-                ...(devEntries.length ? ['Developer projects'] : []),
-                ...(systemEntries.length > temporary.length ? ['Other cleanup'] : []),
-              ]}
               premium={isPremium} windows={platform === 'windows'} permanent={deleteImmediately}
               changed={confirmedDeletedPaths.size > 0} cleaning={smartCleanOpen} draft={!!cleanDraft}
-              onRetry={rescan} onMap={() => { if (!scanning) goTo(0); setView('map') }} onClean={handleSmartClean}
+              onRetry={rescan} onMap={() => { if (!scanning) goTo(0); setView('map') }}
               onReview={() => handleSmartCleanReview(temporaryReview(quickReview, platform === 'windows'))}
               onExplore={entry => {
                 goTo(0)
@@ -752,7 +746,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
       {!options && (
         <BottomBar view={view} onView={switchView} scanning={scanning} scanName={scanName}
           scannedCount={scannedCount} estimatedItems={estimatedItems}
-          premium={isPremium} cleaning={smartCleanOpen} canRescan={canRescan}
+          premium={isPremium} cleaning={smartCleanOpen} draft={!!cleanDraft} canRescan={canRescan}
           onScan={rescan} onCancelScan={cancelScan} onOptions={() => setOptions(true)}
           onSmartClean={handleSmartClean} />
       )}

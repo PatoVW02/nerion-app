@@ -13,6 +13,7 @@ interface Props {
   estimatedItems: number | null
   premium: boolean
   cleaning: boolean
+  draft?: boolean
   canRescan: boolean
   onScan: () => void
   onCancelScan: () => void
@@ -61,7 +62,7 @@ function ScanActivity({ scanName, scannedCount, estimatedItems }: LiveProps) {
   </>
 }
 
-export function BottomBar({ view, onView, scanning, scanName, scannedCount, estimatedItems, premium, cleaning, canRescan,
+export function BottomBar({ view, onView, scanning, scanName, scannedCount, estimatedItems, premium, cleaning, draft, canRescan,
   onScan, onCancelScan, onOptions, onSmartClean }: Props) {
   const mod = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl+'
   return <footer className="scan-bar glass-bar">
@@ -87,7 +88,7 @@ export function BottomBar({ view, onView, scanning, scanName, scannedCount, esti
       </button>}
       <button type="button" className="scan-button smart" onClick={onSmartClean} aria-pressed={cleaning}
         title="Review files by category, including downloads and developer projects">
-        <Sparkles size={15}/>{premium ? 'Smart Clean' : 'Preview Smart Clean'}
+        <Sparkles size={15}/>{!premium ? 'Preview Smart Clean' : draft && !cleaning ? 'Resume Smart Clean' : 'Smart Clean'}
       </button>
     </>}
   </footer>

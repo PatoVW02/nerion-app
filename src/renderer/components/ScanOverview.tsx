@@ -1,10 +1,10 @@
-import { ScanReportButton } from './ScanReport'
 import { useMemo } from 'react'
-import { ArrowRight, CheckCircle2, ChevronRight, File, Folder, Info, Sparkles, TriangleAlert } from 'lucide-react'
+import { ArrowRight, CheckCircle2, ChevronRight, File, Folder, Layers3, TriangleAlert } from 'lucide-react'
 import type { DiskEntry, ScanIssue, ScanSummaryV1 } from '../types'
 import { formatSize } from '../utils/format'
 import { largestEntries, scanStatus } from '../utils/scan-overview'
 import type { CacheCoverage } from '../utils/cache-coverage'
+import { ScanReportButton } from './ScanReport'
 import { ScanningLoader } from './ScanningLoader'
 
 interface Props {
@@ -26,100 +26,94 @@ interface Props {
   changed: boolean
   cleaning: boolean
   draft: boolean
-  categories: string[]
   onReview: () => void
-  onClean: () => void
   onMap: () => void
   onExplore: (entry: DiskEntry) => void
   onRetry: () => void
 }
 
-export function ScanOverview({ homeDir, scanName, scope, scanning, scannedCount, summary, issues, protectedOnly, entries, temporary, coverage, onBreakdown,
-  windows, permanent, premium, changed, cleaning, draft, categories, onReview, onClean, onMap, onExplore, onRetry }: Props) {
-  const largest = useMemo(() => scanning ? [] : largestEntries(entries), [entries, scanning])
+function QuickReview({ temporary, coverage, windows, premium, permanent, draft, onReview, onBreakdown }:
+  Pick<Props, 'temporary' | 'coverage' | 'windows' | 'premium' | 'permanent' | 'draft' | 'onReview' | 'onBreakdown'>) {
+  const size = temporary.reduce((sum, entry) => sum + entry.sizeKB, 0)
+  if (!size && !coverage) return null
+  const canReview = premium && size > 0
+  const label = windows ? 'Temporary files' : 'App caches'
+  const consequence = permanent ? 'Permanent deletion is on. You’ll confirm before deleting.'
+    : windows ? 'Empty the Recycle Bin to free space.' : 'Empty the Trash to free space.'
+
+  return <section className="quick-review" aria-label={label}>
+    <Layers3 className="review-symbol" size={21} aria-hidden />
+    <div>
+      <h2>{size > 0 ? <><strong>{formatSize(size)}</strong> {coverage ? 'to review' : 'in ' + label.toLowerCase()}</>
+        : draft ? 'No caches selected' : 'No caches for quick review'}</h2>
+      {coverage && <div className="cache-context">
+        <span>{formatSize(coverage.total)} in caches</span>
+        <button type="button" className="scan-link" onClick={onBreakdown}>
+          See breakdown <ChevronRight size={14} aria-hidden />
+        </button>
+      </div>}
+      {canReview && permanent && <p className="scan-caution">{consequence}</p>}
+    </div>
+    {canReview && <button type="button" className="scan-button primary" onClick={onReview}
+      aria-description={consequence} title={consequence}>
+      {windows ? 'Review temporary files' : 'Review caches'}<ArrowRight size={15} aria-hidden />
+    </button>}
+  </section>
+}
+
+export function ScanOverview(props: Props) {
+  const { homeDir, scanName, scope, scanning, scannedCount, summary, issues, protectedOnly, entries,
+    windows, changed, cleaning, onMap, onExplore, onRetry } = props
+  const largest = useMemo(() => scanning || changed ? [] : largestEntries(entries), [entries, scanning, changed])
   if (scanning) return <ScanningLoader folderName={scope} onExplore={onMap} />
+
   const status = scanStatus(summary)
   const stopped = status === 'cancelled' || status === 'failed'
-  const size = temporary.reduce((sum, entry) => sum + entry.sizeKB, 0)
-  const label = windows ? 'temporary files' : 'app caches'
-  const review = size > 0 && premium && !cleaning
-  const scanAgain = changed || stopped
-  const title = changed ? 'Cleanup finished' : status === 'failed' ? 'Scan stopped' : status === 'cancelled' ? 'Scan cancelled'
-    : cleaning ? 'Review by category' : draft && premium && !size ? 'Continue your review'
-    : size > 0 ? <>{formatSize(size)} <span>{coverage ? 'for quick review' : 'in ' + label}</span></>
-    : largest.length ? 'Explore your storage' : status === 'partial' ? 'No sizes available' : 'No files found'
-  const detail = changed ? 'Scan again to update folder sizes and suggestions.'
-    : stopped ? 'Scan again for a full picture. No files were removed.'
-    : cleaning ? premium ? 'Choose what to include. Review shows how much space you could recover.'
-      : 'Preview the suggestions in each category. You can also use the storage map to select files yourself.'
-    : draft && premium && !size ? 'Your Smart Clean choices are saved for this scan. Pick up where you left off.'
-    : size > 0 ? windows ? 'Apps use these for work in progress. Keep files you’re still using.'
-      : 'Apps store these files to load faster. They may run more slowly while rebuilding them.'
-    : coverage ? 'Quick review didn’t find caches to suggest. See which files Nerion left out and why.'
-    : largest.length ? 'Quick review didn’t find temporary files to suggest. Start with the largest folders below.'
-      : 'Try another folder or change the scan options.'
-  const action = scanAgain ? { label: 'Scan again', run: onRetry }
-    : review ? { label: windows ? 'Review temporary files' : 'Review caches', run: onReview }
-    : draft && premium ? { label: 'Resume Smart Clean', run: onClean }
-    : largest.length ? { label: 'Browse files', run: onMap }
-    : { label: 'Scan again', run: onRetry }
+  const notice = changed ? 'Cleanup finished' : status === 'failed' ? 'Scan stopped' : status === 'cancelled' ? 'Scan cancelled'
+    : !largest.length ? status === 'partial' ? 'No sizes available' : 'No files found' : null
+  const report = status === 'partial' || status === 'failed' || (stopped && issues.length > 0)
+
   return <main className="scan-page results" aria-label="Scan overview">
     <div className="scan-inner">
       <div className="scan-kicker" role="status">
-        {status === 'partial'
-          ? <ScanReportButton homeDir={homeDir} windows={windows} summary={summary} issues={issues} protectedOnly={protectedOnly} />
-          : status === 'complete' ? <CheckCircle2 size={16} className="scan-success" /> : <TriangleAlert size={16} className="scan-caution" />}
+        {report ? <ScanReportButton homeDir={homeDir} windows={windows} summary={summary} issues={issues}
+          protectedOnly={status === 'partial' && protectedOnly} />
+          : stopped ? <TriangleAlert size={16} className="scan-caution" aria-hidden />
+          : <CheckCircle2 size={16} className="scan-success" aria-hidden />}
         <strong title={scope}>{scanName}{status === 'partial' && !protectedOnly ? ' · Partial results' : ''}</strong>
-        {stopped && <ScanReportButton homeDir={homeDir} windows={windows} summary={summary} issues={issues} protectedOnly={false} />}
         <span>{scannedCount.toLocaleString()} {scannedCount === 1 ? 'item' : 'items'} checked</span>
       </div>
-      <div className="result-lead">
+
+      {notice && <div className="result-notice">
         <div>
-          <h1>{title}</h1>
-          <p>{detail}</p>
+          <h1>{notice}</h1>
+          <p>{changed ? 'Scan again to update sizes.' : stopped ? 'No files were removed.' : 'Try another folder or change the scan options.'}</p>
         </div>
-        {!cleaning && <button type="button" className="scan-button primary"
-          onClick={action.run}>
-          {action.label}<ArrowRight size={15} />
-        </button>}
-      </div>
-      {!scanAgain && review && <p className={'review-consequence' + (permanent ? ' scan-caution' : '')}>
-        <Info size={14} />{permanent ? 'Permanent deletion is on. You’ll confirm before files are deleted.'
-          : windows ? 'Space becomes available after you empty the Recycle Bin.' : 'Space becomes available after you empty the Trash.'}
-      </p>}
-      {coverage && !cleaning && <button className="cache-explain" type="button" onClick={onBreakdown}>
-        <span><strong>{formatSize(coverage.total)} in Caches</strong>
-          {coverage.total > size && <small>{formatSize(coverage.total - size)} outside quick review</small>}
-        </span>
-        <span>See breakdown <ChevronRight size={15} /></span>
-      </button>}
-      {largest.length > 0 && !changed && <section className="largest" aria-label="Largest locations">
+        {!cleaning && <button type="button" className="scan-button primary" onClick={onRetry}>Scan again</button>}
+      </div>}
+
+      {largest.length > 0 && <section className="largest" aria-label="Top storage items">
         <div className="largest-title">
-          <h2>Largest locations</h2>
-          <span>Scanned size</span>
+          {notice ? <h2>Top storage items</h2> : <h1>Top storage items</h1>}
+          <button type="button" className="scan-link" onClick={onMap} title="Open the storage map">
+            {entries.length > largest.length ? 'View all' : 'Open map'} <ArrowRight size={15} aria-hidden />
+          </button>
         </div>
         <div className="largest-list">
           {largest.map((entry) => {
             const Icon = entry.isDir ? Folder : File
             return <button type="button" key={entry.path} title={entry.path} onClick={() => onExplore(entry)}>
-              <Icon size={17} />
+              <Icon size={17} aria-hidden />
               <span className="location-name"><bdi>{entry.name}</bdi></span>
               <span className="location-meter" aria-hidden><span style={{ width: entry.sizeKB / largest[0].sizeKB * 100 + '%' }} /></span>
               <span className="location-size">{formatSize(entry.sizeKB)}</span>
-              <ChevronRight size={15} />
+              <ChevronRight size={15} aria-hidden />
             </button>
           })}
         </div>
-        <p>Open a location to look inside. These sizes include files you may want to keep.</p>
       </section>}
-      {!scanAgain && !cleaning && action.run !== onClean && <button type="button" className="more-clean" onClick={onClean}>
-        <Sparkles size={18} />
-        <span>
-          <strong>{premium ? draft ? 'Resume Smart Clean' : 'Review more in Smart Clean' : 'Preview Smart Clean'}</strong>
-          <small>{categories.length ? categories.join(' · ') : 'Check for files left behind by removed apps'}</small>
-        </span>
-        <ChevronRight size={16} />
-      </button>}
+
+      {!changed && !stopped && !cleaning && <QuickReview {...props} />}
     </div>
   </main>
 }

@@ -79,9 +79,12 @@ Notes:
 
 ## Finding space
 
-- **Start Quick Scan** checks the folders listed under **Edit folders**. Open
-  **Overview** for the largest locations. Their sizes include files worth
-  keeping. Available space on the home screen comes from the home drive.
+- **Start Quick Scan** checks the folders listed under **Edit folders**.
+  Available space on the home screen comes from the home drive.
+- After either scan, **Overview** shows the four largest items first.
+  Open a folder to explore it or choose **View all** to see the full map.
+  These sizes include files worth keeping. The amount for review only
+  includes the suggested caches or temporary files.
 - During **Quick Scan** and **Deep Scan**, the line above the bottom controls
   shows estimated progress. The time left updates once a second using recent
   scan speed. For a first startup disk scan on a Mac, Nerion can use the disk's
