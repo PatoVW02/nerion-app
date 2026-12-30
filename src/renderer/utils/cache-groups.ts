@@ -2,7 +2,7 @@ import { byAmount, byEntrySize, byPriority, bySize, type CleanupPriority } from 
 import type { CacheActivity, CacheActivityRequest, CacheApp } from '../../shared/cache-activity'
 import type { StorageSuggestion } from '../../shared/cleanup-candidates'
 import { activeMatches, type SharedReview, type CacheEvidence } from './shared-cache-review'
-import { matchesPrebuilt, prebuiltPod } from '../../shared/cache-rules'
+import { matchesPrebuilt, prebuiltPod, verifiedWebLayout, webCacheOwner } from '../../shared/cache-rules'
 import { cautions, isCacheGuide } from '../../shared/storage-guide'
 import { normalizeUiPath } from './path'
 import type { createProjectIndex } from './project-dependencies'
@@ -11,7 +11,7 @@ type Index = ReturnType<typeof createProjectIndex>
 type Scope = { kind: 'app'; name: CacheApp } | { kind: 'tool' | 'derived' | 'local'; name: string }
 type Source = { item: StorageSuggestion; scope: Scope }
 export type CacheType = 'project' | 'app' | 'tool' | 'other'
-export type CacheItem = StorageSuggestion & { blocked?: string; changed?: number; evidence?: CacheEvidence }
+export type CacheItem = StorageSuggestion & { blocked?: string; checking?: boolean; changed?: number; evidence?: CacheEvidence }
 interface Owner {
   id: string
   type: CacheType
@@ -147,14 +147,20 @@ export function groupCaches(
     const changed = entry.isDir ? entry.latestChange : archiveDates?.get(entry.path)
     if (partial || !changed || !Number.isSafeInteger(changed) || changed < 0) group.cacheDate = null
     else if (group.cacheDate !== null) group.cacheDate = Math.max(group.cacheDate, changed)
+    const boundary = '/Library/Caches/'
+    const offset = entry.path.indexOf(boundary)
+    const web = offset >= 0 && webCacheOwner(entry.path.slice(offset + boundary.length))
+    const checking = owner.type === 'app' && !activity
     let blocked = item.caution || !isCacheGuide(item.guide) ? item.guide.impact
       : partial ? 'Nerion couldn’t check everything here. Scan again before cleaning.'
-      : owner.running ? 'Quit this app and return to Smart Clean.'
-      : owner.type === 'app' && !activity ? 'Checking app activity…' : undefined
+      : entry.hardlinkDuplicate ? 'This file is already counted elsewhere.'
+      : owner.running ? 'Quit this app and recheck its caches.'
+      : checking ? 'Checking app activity…'
+      : web && owner.running !== false ? 'Couldn’t verify that the app is closed.'
+      : web && !verifiedWebLayout(entry.name, index.children(entry.path)) ? 'Can’t verify these are temporary web files.'
+      : undefined
     if (!blocked && owner.name === 'CocoaPods') {
-      const boundary = '/Library/Caches/'
-      const pos = entry.path.indexOf(boundary)
-      const folder = entry.path.slice(0, pos + boundary.length)
+      const folder = entry.path.slice(0, offset + boundary.length)
       const pod = prebuiltPod(entry.path.slice(folder.length))
       if (pod) {
         const spec = folder + pod.spec
@@ -167,7 +173,7 @@ export function groupCaches(
     }
     const evidence = !blocked && owner.type === 'tool' ? survey?.forItem(owner.name, entry) : undefined
     if (evidence?.blocked) blocked = evidence.blocked
-    group.items.push({ ...item, blocked, changed, evidence })
+    group.items.push({ ...item, blocked, checking, changed, evidence })
     group.sizeKB += entry.sizeKB
     if (!blocked) group.availableKB += entry.sizeKB
   }

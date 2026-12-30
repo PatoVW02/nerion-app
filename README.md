@@ -83,8 +83,8 @@ Notes:
   Available space on the home screen comes from the home drive.
 - After either scan, **Overview** shows the four largest items first.
   Open a folder to explore it or choose **View all** to see the full map.
-  These sizes include files worth keeping. The amount for review only
-  includes the suggested caches or temporary files.
+  These sizes include files worth keeping. The review amount follows your selected
+  app caches or temporary files.
 - During **Quick Scan** and **Deep Scan**, the line above the bottom controls
   shows estimated progress. The time left updates once a second using recent
   scan speed. For a first startup disk scan on a Mac, Nerion can use the disk's
@@ -104,13 +104,16 @@ Notes:
   It skips incomplete candidates, flagged items, downloads, logs, Trash and
   developer dependencies. You can deselect anything before confirming.
   Files moved to Trash still take up space until you empty it.
-- On macOS, **Overview → See breakdown** shows how much of Caches is in
-  **Quick review**, needs a separate decision under **Check first**, or is
-  **Kept aside**. Expand a row to see the paths. Each separate review starts
-  with nothing selected. Keep packages you need offline or for ongoing builds.
-  Quit a supported app and choose **Recheck apps** to check its web caches.
-  A new scan refreshes sizes. The total is measured storage, not a promise
-  of space recovered.
+- On macOS, **Overview → See breakdown** covers `~/Library/Caches`.
+  **Recommended** caches start checked. Expand a group or search by name
+  to change individual choices. **Check first** and **Better to keep**
+  are optional. **Unavailable** explains why a path is blocked. For open
+  apps, quit the app and choose **Recheck apps**.
+- The breakdown shares your choices with Smart Clean. **Review caches** covers
+  only your choices in this folder. Smart Clean also includes other locations
+  such as logs and Xcode work files. **Build & app caches** shows eligible
+  groups across the scan, including those left unchecked. Flagged items
+  stay in **Security review**. Premium is required to review and clean.
 - **Smart Clean** shows suggestions first, then items to check, then items to
   keep. Within each group, larger items appear first. Lists, counts and
   sizes only include items you can select. **Keep** is advice. Blocked items

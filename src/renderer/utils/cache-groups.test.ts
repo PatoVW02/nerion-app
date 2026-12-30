@@ -26,6 +26,8 @@ function fixture() {
     const entry = { path, name: path.split('/').pop()!, isDir, sizeKB, latestChange: isDir ? ago(days) : undefined }
     tree.get(parent)!.push(entry)
     if (isDir && !tree.has(path)) tree.set(path, [])
+    if (path.startsWith(chrome + '/') && entry.name === 'Cache') add(path + '/Cache_Data', days, sizeKB)
+    if (path.startsWith(chrome + '/') && entry.name === 'Code Cache') add(path + '/js', days, sizeKB)
     return entry
   }
   function project(p = root, days = 120) {

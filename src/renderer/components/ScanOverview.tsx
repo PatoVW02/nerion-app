@@ -32,11 +32,11 @@ interface Props {
   onRetry: () => void
 }
 
-function QuickReview({ temporary, coverage, windows, premium, permanent, draft, onReview, onBreakdown }:
-  Pick<Props, 'temporary' | 'coverage' | 'windows' | 'premium' | 'permanent' | 'draft' | 'onReview' | 'onBreakdown'>) {
+function QuickReview({ temporary, coverage, windows, premium, permanent, draft, cleaning, onReview, onBreakdown }:
+  Pick<Props, 'temporary' | 'coverage' | 'windows' | 'premium' | 'permanent' | 'draft' | 'cleaning' | 'onReview' | 'onBreakdown'>) {
   const size = temporary.reduce((sum, entry) => sum + entry.sizeKB, 0)
-  if (!size && !coverage) return null
-  const canReview = premium && size > 0
+  if (!coverage && (!size || cleaning)) return null
+  const canReview = premium && !cleaning && size > 0
   const label = windows ? 'Temporary files' : 'App caches'
   const consequence = permanent ? 'Permanent deletion is on. You’ll confirm before deleting.'
     : windows ? 'Empty the Recycle Bin to free space.' : 'Empty the Trash to free space.'
@@ -44,10 +44,10 @@ function QuickReview({ temporary, coverage, windows, premium, permanent, draft, 
   return <section className="quick-review" aria-label={label}>
     <Layers3 className="review-symbol" size={21} aria-hidden />
     <div>
-      <h2>{size > 0 ? <><strong>{formatSize(size)}</strong> {coverage ? 'to review' : 'in ' + label.toLowerCase()}</>
+      <h2>{size > 0 ? <><strong>{formatSize(size)}</strong> {cleaning ? 'selected' : coverage ? 'to review' : 'in ' + label.toLowerCase()}</>
         : draft ? 'No caches selected' : 'No caches for quick review'}</h2>
       {coverage && <div className="cache-context">
-        <span>{formatSize(coverage.total)} in caches</span>
+        <span>{formatSize(coverage.total)} in app caches</span>
         <button type="button" className="scan-link" onClick={onBreakdown}>
           See breakdown <ChevronRight size={14} aria-hidden />
         </button>
@@ -113,7 +113,7 @@ export function ScanOverview(props: Props) {
         </div>
       </section>}
 
-      {!changed && !stopped && !cleaning && <QuickReview {...props} />}
+      {!changed && !stopped && <QuickReview {...props} />}
     </div>
   </main>
 }

@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { createCleanupCollector } from '../../shared/cleanup-candidates'
 import type { CacheReference } from '../../shared/cache-references'
 import type { DiskEntry, ScanSummaryV1 } from '../types'
-import { cacheCoverage, separateReview } from './cache-coverage'
-import { cacheSources, groupCaches } from './cache-groups'
+import { cacheChildren, cacheCoverage, cacheSelection, chooseCaches } from './cache-coverage'
+import { cacheSources, groupCaches, reviewCaches } from './cache-groups'
 import { sharedReview } from './shared-cache-review'
 import { createProjectIndex } from './project-dependencies'
 import { temporaryFiles } from './scan-overview'
+import { changeSelection, initialSelection, securityExclusions, standardCleanup } from './clean-selection'
 
 const home = '/Users/sample'
 const root = home + '/Library/Caches'
@@ -39,8 +40,8 @@ function fixture() {
       apps: { 'Google Chrome': { running, lastUsed: null } }, workspaces: [],
     }, undefined, sharedReview(index, home, { scanId: 'one', references, checked: references.length, incomplete: false }))
     const quick = temporaryFiles([...result.allCleanable.values()], 'macos', home, state, index.isPartial, [])
-    const params = { home, tree, summary: state, quick, groups, isPartial: index.isPartial,
-      cautionFor: result.cautionFor, findings: [], unchecked: new Set<string>() }
+    const params = { home, tree, summary: state, quick, groups: reviewCaches(groups, 90), isPartial: index.isPartial,
+      cautionFor: result.cautionFor, findings: [] }
     return { params, report: cacheCoverage(params)! }
   }
   function packages() {
@@ -54,7 +55,7 @@ function fixture() {
   return { add, run, packages }
 }
 describe('measured Caches and suggested cleanup', () => {
-  it('reconciles nested caches once and only offers separate, opt-in reviews', () => {
+  it('reconciles nested caches once and includes optional caches only after explicit selection', () => {
     const { add, run, packages } = fixture()
     add('com.example.cache', 20)
     add('Spark Desktop', 200)
@@ -71,10 +72,17 @@ describe('measured Caches and suggested cleanup', () => {
     expect(report.limitedProjects).toBe(true)
     expect(report.lines.find(l => l.name.includes('symbols'))?.sizeKB).toBe(100)
     expect(report.lines.reduce((sum, l) => sum + l.sizeKB, 0)).toBe(report.total)
-    const request = separateReview(report.lines.find(l => l.name.startsWith('CocoaPods'))!)!
-    expect(request.startUnchecked).toBe(true)
-    expect(request.entries.map(e => e.path)).toEqual([root + '/' + pod])
-    for (const line of report.lines.filter(l => l.bucket !== 'check')) expect(separateReview(line)).toBeNull()
+    const choice = new Set(params.quick.map(e => e.path))
+    const children = new Map()
+    expect(cacheSelection(report, choice, children).sizeKB).toBe(20)
+    const podFiles = report.lines.find(l => l.name.startsWith('CocoaPods'))!.entries
+    const mixed = chooseCaches(choice, podFiles, true, children)
+    const { request, sizeKB } = cacheSelection(report, mixed, children)
+    expect(sizeKB).toBe(420)
+    expect(request.entries.map(e => e.path)).toEqual([root + '/' + pod, root + '/com.example.cache'])
+    expect(request.hints?.get(root + '/' + pod)?.caution).toBe(true)
+    expect(chooseCaches(mixed, podFiles, false, children)).toEqual(choice)
+    expect(report.lines.filter(l => l.locked).every(l => !l.entries.length)).toBe(true)
   })
   it('keeps unknown and running apps aside, and verifies the web cache layout after quitting', () => {
     const { add, run } = fixture()
@@ -105,7 +113,16 @@ describe('measured Caches and suggested cleanup', () => {
     add('electron/other/electron-v41.0.1-darwin-arm64.zip', 30, false)
     expect(run().report.totals).toEqual({ quick: 0, check: 50, keep: 30 })
     const pin: CacheReference = { tool: 'electron', path: home + '/Projects/Demo/package.json', version: '41.0.1' }
-    expect(run(false, summary, [pin]).report.totals.keep).toBe(80)
+    const pinned = run(false, summary, [pin]).report
+    expect(pinned.totals.keep).toBe(80)
+    const optional = pinned.lines.find(line => !line.locked)!
+    expect(optional.entries).toHaveLength(1)
+    const selected = chooseCaches(new Set(), optional.entries, true, new Map())
+    const review = cacheSelection(pinned, selected, new Map())
+    expect(review.sizeKB).toBe(50)
+    expect(review.request.hints?.get(optional.entries[0].path)?.why).toContain('keeping')
+    expect(review.request.hints?.get(optional.entries[0].path)?.caution).toBe(true)
+    expect(chooseCaches(selected, optional.entries, false, new Map()).size).toBe(0)
   })
   it('respects an exact version in a project even when the project age is unknown', () => {
     const { add, run } = fixture()
@@ -117,18 +134,75 @@ describe('measured Caches and suggested cleanup', () => {
   })
   it('honors exclusions, warning paths, incomplete scans and cancellation', () => {
     const { add, run } = fixture()
-    const quick = add('com.example.app', 30)
+    const quick = add('com.example.cache', 30)
     add('Google', 50)
     add(chrome, 50)
     add(chrome + '/Cache_Data', 50)
     const { params } = run()
-    const hidden = cacheCoverage({ ...params, quick: [], unchecked: new Set([quick.path]),
-      findings: [{ path: root + '/' + chrome + '/file' }] })!
-    expect(hidden.totals.keep).toBe(80)
-    expect(hidden.lines.map(l => l.name)).toEqual(['Security review', 'Items you left out'])
+    const hidden = cacheCoverage({ ...params, findings: [{ path: root + '/' + chrome + '/file' }] })!
+    expect(hidden.totals.keep).toBe(50)
+    expect(hidden.lines.map(l => l.name)).toEqual(['Security review', 'App caches'])
+    const off = cacheSelection(hidden, new Set(), new Map())
+    expect(off.sizeKB).toBe(0)
+    expect(hidden.lines.find(l => l.bucket === 'quick')!.entries).toEqual([quick])
     expect(run(false, { ...summary, complete: false }).report.totals.keep).toBe(80)
     expect(run(false, { ...summary, cancelled: true }).report).toBeNull()
     expect(cacheCoverage({ ...params, summary: null })).toBeNull()
+  })
+  it('keeps child-only choices precise and restores a whole cache without double counting', () => {
+    const { add, run } = fixture()
+    const parent = add('app', 90)
+    const child = add('app/a', 40)
+    const { report } = run()
+    const children = cacheChildren([child])
+    const selected = new Set([child.path, '/Library/Logs/log'])
+    const some = cacheSelection(report, selected, children)
+    expect(some.sizeKB).toBe(40)
+    expect(some.partial.has(parent.path)).toBe(true)
+    const all = chooseCaches(selected, [parent], true, children)
+    expect(all.has(child.path)).toBe(false)
+    expect(cacheSelection(report, all, children).sizeKB).toBe(90)
+    expect(chooseCaches(all, [parent], false, children)).toEqual(new Set(['/Library/Logs/log']))
+  })
+  it('keeps a flagged updater out of both automatic selections, even when only a child is flagged', () => {
+    const { add, run } = fixture()
+    const updater = add('com.microsoft.VSCode.ShipIt', 939500)
+    const other = add('com.microsoft.VSCode.ShipIt2', 422700)
+    const logs = { ...other, path: home + '/Library/Logs/app.log', isDir: false, sizeKB: 500 }
+    const findings = [{ path: updater.path + '/update/file' }]
+    const flagged = securityExclusions(findings, home, 'macos')
+    expect(flagged(updater.path)).toBe(true)
+    expect(flagged(updater.path + '/update')).toBe(true)
+    expect(flagged(other.path)).toBe(false)
+    const { params } = run()
+    const { temporary, systemEntries } = standardCleanup([updater, other, logs], 'macos', home,
+      summary, params.isPartial, findings)
+    expect(systemEntries).toEqual([other, logs])
+    const defaults = initialSelection(systemEntries, [], home, 'macos')
+    const report = cacheCoverage({ ...params, quick: temporary, findings })!
+    expect(report.lines.find(l => l.name === 'Security review')).toMatchObject({ locked: true, entries: [] })
+    expect(cacheSelection(report, defaults.scan, new Map()).request.entries).toEqual([other])
+    const off = changeSelection(defaults, paths => chooseCaches(paths, temporary, false, new Map()))
+    expect(off.scan).toEqual(new Set([logs.path]))
+    const on = changeSelection(off, paths => chooseCaches(paths, temporary, true, new Map()))
+    expect(on.automatic).toEqual(new Set([logs.path]))
+    expect(on.scan).toEqual(defaults.scan)
+  })
+  it('drops stale choices when an app opens and never offers protected or unknown data', () => {
+    const { add, run } = fixture()
+    add('Google', 60)
+    const cache = add(chrome, 55)
+    add(chrome + '/Cache_Data', 55)
+    const app = add('Editor.app', 40)
+    const locked = add('locked', 50)
+    const { params } = run()
+    const guard = (path: string) => path === locked.path ? { kind: 'locked' as const, title: 'Locked', reason: '' } : null
+    const selected = new Set([cache.path, app.path, locked.path, root + '/Google'])
+    const closed = cacheCoverage({ ...params, protectionFor: guard })!
+    expect(cacheSelection(closed, selected, new Map()).request.entries).toEqual([cache])
+    const running = cacheCoverage({ ...run(true).params, protectionFor: guard })!
+    expect(cacheSelection(running, selected, new Map()).sizeKB).toBe(0)
+    expect(running.lines.every(line => !line.entries.length)).toBe(true)
   })
   it('cannot offer stale, overlapping or duplicate entries', () => {
     const { add, run } = fixture()

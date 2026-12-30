@@ -98,10 +98,11 @@ describe('Smart Clean and Info', () => {
       cacheGroups: gradle(blocked), overlapsReview: () => false, protectionFor: path => path === finding.path
         ? { kind: 'locked', title: 'Locked', reason: 'Managed by macOS.' } : null,
       systemEntries: [], devEntries: [], downloadEntries: [], downloadsPartial: false, projectGroups: [],
-      fullTree: new Map(), allCleanable: new Map(), suspiciousFindings: [finding], securityAnalysis: 'complete',
-      autoSelectDevDependencies: false, onInfo: noop, onRevealInFinder: noop, onReview: noop, isPremium: true,
+      systemChildEntries: [], suspiciousFindings: [finding], securityAnalysis: 'complete',
+      selection: { automatic: new Set(), scan: new Set([entry.path, unavailable.path]) }, onSelection: noop,
+      onInfo: noop, onRevealInFinder: noop, onReview: noop, isPremium: true,
       onClose: noop, onUpgrade: noop, confirmedDeletedPaths: new Set(), initialDraft: {
-        automatic: new Set(), scan: new Set([entry.path, unavailable.path]), leftovers: new Set(),
+        leftovers: new Set(),
         suspicious: new Set([finding.path]), idleDays: 90,
       },
     }
@@ -114,10 +115,10 @@ describe('Smart Clean and Info', () => {
     const html = renderToStaticMarkup(createElement(SmartCleanPanel, { ...props, cacheGroups: groups }))
     expect(html.match(/data-category=/g)).toHaveLength(1)
     expect(html).toContain('data-category="caches"')
-    expect(html).toContain('>1 group<')
+    expect(html).toContain('>1 group across this scan<')
     expect(html.match(/800 KB/g)).toHaveLength(2)
     expect(html.match(/>1 selected</g)).toHaveLength(2)
-    const [row] = visibleCacheGroups(groups, 'all', '', props.initialDraft!.scan)
+    const [row] = visibleCacheGroups(groups, 'all', '', props.selection.scan)
     const open = renderToStaticMarkup(createElement(CacheRow, { ...actions, row, open: true, toggle: noop }))
     expect(open.match(/type="checkbox"/g)).toHaveLength(1)
     expect(open).toContain('Keep for active projects')

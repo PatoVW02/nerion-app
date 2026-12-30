@@ -9,8 +9,10 @@ import { ScanAccessPrompt } from './components/ScanReport'
 import { onlyProtectedSkips } from './utils/scan-report'
 import { ScanOverview } from './components/ScanOverview'
 import { CacheBreakdown } from './components/CacheBreakdown'
-import { cacheCoverage } from './utils/cache-coverage'
-import { defaultScanPath, scanLocation, temporaryFiles, temporaryReview, type ResultsView } from './utils/scan-overview'
+import { cacheChildren, cacheCoverage, cacheSelection, chooseCaches } from './utils/cache-coverage'
+import { changeSelection, initialSelection, securityExclusions, standardChildren, standardCleanup,
+  type ChangeSelection, type ScanSelection } from './utils/clean-selection'
+import { defaultScanPath, scanLocation, temporaryReview, type ResultsView } from './utils/scan-overview'
 import { InspectorDock } from './components/InspectorDock'
 import type { Inspection, PanelName } from './utils/inspector'
 import { InfoPanel } from './components/InfoPanel'
@@ -23,7 +25,7 @@ import { useTreeScanner } from './hooks/useTreeScanner'
 import { isDevDependency } from './utils/cleanable'
 import { useCacheGroups } from './hooks/useCacheGroups'
 import { reviewCaches } from './utils/cache-groups'
-import { createProjectIndex, DEFAULT_IDLE_DAYS, groupDependencies } from './utils/project-dependencies'
+import { createProjectIndex, DEFAULT_IDLE_DAYS, groupDependencies, reviewProjects } from './utils/project-dependencies'
 import { scanProtection } from '../shared/protection'
 import { DiskEntry, PlatformInfo, type DeleteBatchResult } from './types'
 import { SettingsPanel } from './components/SettingsPanel'
@@ -202,6 +204,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
   // Smart Clean session state — reset on every new scan
   const prevScanning = useRef(false)
   const [cacheDays, setCacheDays] = useState(DEFAULT_IDLE_DAYS)
+  const [choices, setChoices] = useState<ScanSelection | null>(null)
   const [cleanDraft, setCleanDraft] = useState<CleanDraft | null>(null)
 
   const [activePanel, setActivePanel] = useState<PanelName>('clean')
@@ -273,17 +276,18 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
       else for (const [folder, entries] of tree) collector.considerFolder(folder, entries)
     }
     const result = collector.finish()
+    const flagged = securityExclusions(scanning ? [] : suspiciousFindings, homeDir, platform)
     // Empty directories have no selectable contents in Smart Clean.
     for (const [path, entry] of result.allCleanable) {
-      if (protectionFor(path) || (entry.isDir && !tree.get(normalizeUiPath(path))?.length)) result.allCleanable.delete(path)
+      if (protectionFor(path) || flagged(path) || (entry.isDir && !tree.get(normalizeUiPath(path))?.length)) result.allCleanable.delete(path)
     }
     return {
       ...result,
       downloads: result.downloads.filter(entry => !protectionFor(entry.path)),
-      manual: result.manual.filter(({ entry }) => !protectionFor(entry.path)),
-      overlapsReview: (path: string) => !!protectionFor(path) || result.overlapsReview(path),
+      manual: result.manual.filter(({ entry }) => !protectionFor(entry.path) && !flagged(entry.path)),
+      overlapsReview: (path: string) => !!protectionFor(path) || flagged(path) || result.overlapsReview(path),
     }
-  }, [tree, scanning, quickScanPaths, rootPath, homeDir, platformInfo, protectionFor])
+  }, [tree, scanning, quickScanPaths, rootPath, homeDir, platformInfo, protectionFor, platform, suspiciousFindings])
 
   const projectIndex = useMemo(() => createProjectIndex(tree, homeDir, scanSummary, scanIssues),
     [tree, homeDir, scanSummary, scanIssues])
@@ -294,15 +298,14 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
     [manual, confirmedDeletedPaths])
   const inspectingCache = !!infoPanelEntry && cacheEntries.some(item => item.entry.path === infoPanelEntry.path)
   const checkingCaches = showCaches && !options && view === 'overview' && !scanning
-  const cacheGroups = useCacheGroups(cacheEntries, projectIndex, homeDir, smartCleanOpen || inspectingCache || checkingCaches, cacheRefresh)
-  // Share the exact same activity window and decisions with Info, even if
-  // Smart Clean closes. Avoid checking project links during a normal scan.
-  const showCacheAdvice = smartCleanOpen || inspectingCache
-  const cacheReviews = useMemo(() => showCacheAdvice ? reviewCaches(cacheGroups, cacheDays) : [],
-    [cacheGroups, cacheDays, showCacheAdvice])
+  // Keep activity checks live for selected app caches even after leaving the breakdown.
+  const watchingCaches = smartCleanOpen || inspectingCache || checkingCaches ||
+    (!!choices && cacheEntries.some(item => choices.scan.has(item.entry.path)))
+  const cacheGroups = useCacheGroups(cacheEntries, projectIndex, homeDir, watchingCaches, cacheRefresh)
+  const cacheReviews = useMemo(() => reviewCaches(cacheGroups, cacheDays), [cacheGroups, cacheDays])
   const cacheInfo = inspectingCache ? cacheReviews.flatMap(group => group.items)
     .find(item => item.entry.path === infoPanelEntry?.path) : undefined
-  const { systemEntries, devEntries, projectGroups } = useMemo(() => {
+  const { systemEntries: standard, devEntries, projectGroups } = useMemo(() => {
     const systemEntries: DiskEntry[] = []
     const devEntries: DiskEntry[] = []
     for (const e of allCleanable.values()) {
@@ -327,22 +330,47 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
     const findings = new Set(suspiciousFindings.map(item => item.path))
     return downloads.filter(entry => !confirmedDeletedPaths.has(entry.path) && !findings.has(entry.path))
   }, [downloads, suspiciousFindings, confirmedDeletedPaths])
-  const temporary = useMemo(() => temporaryFiles(systemEntries, platform, homeDir, scanSummary,
-    projectIndex.isPartial, suspiciousFindings), [systemEntries, platform, homeDir, scanSummary, projectIndex, suspiciousFindings])
+  const { temporary, systemEntries } = useMemo(() => standardCleanup(standard, platform, homeDir,
+    scanSummary, projectIndex.isPartial, suspiciousFindings), [standard, platform, homeDir, scanSummary, projectIndex, suspiciousFindings])
 
-  // Respect items the user explicitly unchecked in Smart Clean.
-  const quickReview = useMemo(() => cleanDraft
-    ? temporary.filter(e => cleanDraft.scan.has(e.path)) : temporary, [temporary, cleanDraft])
-
+  // The map has its own file selection. All cleanup views share a single set
+  // of paths for this scan, including choices made while both panels are open.
+  const defaults = useMemo(() => initialSelection(systemEntries, showDevDeps && isPremium && projectGroups.length
+    ? reviewProjects(projectGroups, DEFAULT_IDLE_DAYS) : [], homeDir, platform),
+    [systemEntries, showDevDeps, isPremium, projectGroups, homeDir, platform])
+  const selection = choices ?? defaults
+  const onSelection = useCallback<ChangeSelection>(update => setChoices(previous =>
+    changeSelection(previous ?? defaults, update)), [defaults])
+  useEffect(() => {
+    if (!watchingCaches) return
+    // A pending recheck temporarily hides a choice. Only drop it once blocked.
+    const blocked = cacheGroups.flatMap(g => g.items.filter(i => i.blocked && !i.checking).map(i => i.entry.path))
+    if (!blocked.length) return
+    setChoices(previous => {
+      if (!previous || !blocked.some(path => previous.scan.has(path))) return previous
+      return changeSelection(previous, paths => {
+        const next = new Set(paths)
+        for (const path of blocked) next.delete(path)
+        return next
+      })
+    })
+  }, [watchingCaches, cacheGroups])
+  const needChildren = smartCleanOpen || !!choices
+  const systemChildEntries = useMemo(() => needChildren
+    ? standardChildren(systemEntries, tree, allCleanable, confirmedDeletedPaths, overlapsReview, homeDir, platform) : [],
+    [needChildren, systemEntries, tree, allCleanable, confirmedDeletedPaths, overlapsReview, homeDir, platform])
+  const children = useMemo(() => cacheChildren(systemChildEntries), [systemChildEntries])
   const coverage = useMemo(() => {
     if (platform !== 'macos' || scanning || confirmedDeletedPaths.size) return null
-    const included = new Set(quickReview.map(e => e.path))
-    return cacheCoverage({ home: homeDir, tree, summary: scanSummary, quick: quickReview,
-      groups: cacheGroups, isPartial: projectIndex.isPartial, cautionFor, findings: suspiciousFindings,
-      unchecked: new Set(temporary.filter(e => !included.has(e.path)).map(e => e.path)),
-    })
-  }, [platform, scanning, confirmedDeletedPaths, quickReview, homeDir, tree, scanSummary,
-    cacheGroups, projectIndex, cautionFor, suspiciousFindings, temporary])
+    return cacheCoverage({ home: homeDir, tree, summary: scanSummary, quick: temporary,
+      groups: cacheReviews, isPartial: projectIndex.isPartial, cautionFor, findings: suspiciousFindings, protectionFor })
+  }, [platform, scanning, confirmedDeletedPaths, temporary, homeDir, tree, scanSummary,
+    cacheReviews, projectIndex, cautionFor, suspiciousFindings, protectionFor])
+  const cacheChoices = useMemo(() => coverage && cacheSelection(coverage, selection.scan, children),
+    [coverage, selection, children])
+  const quickReview = useMemo(() => cacheChoices?.request ?? temporaryReview(
+    temporary.filter(e => selection.scan.has(e.path)), platform === 'windows'), [cacheChoices, temporary, selection, platform])
+
   function switchView(next: ResultsView) {
     setShowCaches(false)
     setView(next)
@@ -377,6 +405,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
     setInspection(null)
     setSmartCleanOpen(false)
     setCleanDraft(null)
+    setChoices(null)
     setCacheDays(DEFAULT_IDLE_DAYS)
   }
 
@@ -507,6 +536,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
       })
       setConfirmedDeletedPaths((previous) => new Set([...previous, ...removedPaths]))
       setCleanDraft(null)
+      setChoices(null)
     }
     if (result.quotaUsed > 0) setDeleteQuotaUsed((used) => used + result.quotaUsed)
     if (result.reclaimedBytes > 0) window.electronAPI.notifyCleaned(Math.ceil(result.reclaimedBytes / 1024))
@@ -609,19 +639,20 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
               path={selectedPath} customPath={!!chosenPath} choose={handleChooseFolder} reset={() => setChosenPath(null)}
               edit={() => { setSettingsRequestedTab('scanning'); setSettingsOpen(true) }}
               retry={loadInitialData} scan={handleScan} resume={rootPath ? () => setOptions(false) : undefined} />
-          ) : checkingCaches && coverage ? (
+          ) : checkingCaches && coverage && cacheChoices ? (
             <CacheBreakdown coverage={coverage} premium={isPremium} onBack={() => setShowCaches(false)}
-              onRefresh={() => setCacheRefresh(n => n + 1)} onReview={handleSmartCleanReview}
-              onQuick={() => handleSmartCleanReview(temporaryReview(quickReview, false))}
-              canReview={!smartCleanOpen} />
+              onRefresh={() => setCacheRefresh(n => n + 1)}
+              selected={selection.scan} choices={cacheChoices}
+              onChoose={(items, include) => onSelection(prev => chooseCaches(prev, items, include, children))}
+              onReview={() => handleSmartCleanReview(cacheChoices.request)} onUpgrade={() => setUpgradeOpen(true)} />
           ) : view === 'overview' ? (
             <ScanOverview homeDir={homeDir} scanName={scanName} scope={scope} scanning={scanning} scannedCount={scannedCount}
-              summary={scanSummary} issues={scanIssues} protectedOnly={protectedOnly} entries={rootEntries} temporary={quickReview}
+              summary={scanSummary} issues={scanIssues} protectedOnly={protectedOnly} entries={rootEntries} temporary={quickReview.entries}
               coverage={coverage} onBreakdown={() => setShowCaches(true)}
               premium={isPremium} windows={platform === 'windows'} permanent={deleteImmediately}
-              changed={confirmedDeletedPaths.size > 0} cleaning={smartCleanOpen} draft={!!cleanDraft}
+              changed={confirmedDeletedPaths.size > 0} cleaning={smartCleanOpen} draft={!!cleanDraft || !!choices}
               onRetry={rescan} onMap={() => { if (!scanning) goTo(0); setView('map') }}
-              onReview={() => handleSmartCleanReview(temporaryReview(quickReview, platform === 'windows'))}
+              onReview={() => handleSmartCleanReview(quickReview)}
               onExplore={entry => {
                 goTo(0)
                 setView('map')
@@ -659,13 +690,13 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
         {panelVisible && <div className={options ? 'hidden' : 'contents'}><InspectorDock active={activePanel} onActivate={setActivePanel}
           clean={smartCleanOpen && (
             <SmartCleanPanel
-              allCleanable={allCleanable}
+              systemChildEntries={systemChildEntries}
+              selection={selection} onSelection={onSelection}
               cacheGroups={cacheReviews}
               cacheDays={cacheDays}
               setCacheDays={setCacheDays}
               overlapsReview={overlapsReview}
               protectionFor={protectionFor}
-              fullTree={tree}
               systemEntries={systemEntries}
               downloadEntries={downloadEntries}
               downloadsPartial={!homeDir || projectIndex.isPartial(normalizeUiPath(homeDir + '/Downloads'))}
@@ -675,7 +706,6 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
               securityAnalysis={scanSummary?.securityAnalysis ?? null}
               rootPath={smartCleanRootPath}
               homeDir={homeDir}
-              autoSelectDevDependencies={showDevDeps}
               onInfo={openInfo}
               inspectedPath={infoPanelEntry?.path}
               onInspection={setInspection}
@@ -734,6 +764,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
             setSmartCleanOpen(false)
             setInspection(null)
             setCleanDraft(null)
+            setChoices(null)
             if (review.source === 'files') setSelectedPaths(new Map())
           }}
           onUpgradeClick={() => {
@@ -746,7 +777,7 @@ function AppShell({ firstRun, onSetup, onDismiss }: { firstRun: boolean; onSetup
       {!options && (
         <BottomBar view={view} onView={switchView} scanning={scanning} scanName={scanName}
           scannedCount={scannedCount} estimatedItems={estimatedItems}
-          premium={isPremium} cleaning={smartCleanOpen} draft={!!cleanDraft} canRescan={canRescan}
+          premium={isPremium} cleaning={smartCleanOpen} draft={!!cleanDraft || !!choices} canRescan={canRescan}
           onScan={rescan} onCancelScan={cancelScan} onOptions={() => setOptions(true)}
           onSmartClean={handleSmartClean} />
       )}

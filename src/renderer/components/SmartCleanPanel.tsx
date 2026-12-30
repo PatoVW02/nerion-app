@@ -2,16 +2,15 @@ import { byAmount, byEntrySize, bySize } from '../utils/cleanup-order'
 import { useState, useEffect, useMemo, useRef, useCallback, memo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { DiskEntry, AppLeftover, type ScanSummaryV1, type SuspiciousFinding } from '../types'
-import { isAppleMetadata, isCleanable, isDevDependency } from '../utils/cleanable'
+import { isCleanable } from '../utils/cleanable'
 import { formatSize } from '../utils/format'
 import { buildCleanableTree, TreeNode } from '../utils/buildTree'
-import { isCriticalPath } from '../utils/criticalPaths'
 import { normalizeUiPath, pathParent } from '../utils/path'
 
 import { ArrowRight, Check, ChevronLeft, ChevronRight, Info, Minus, Sparkles, X } from 'lucide-react'
 import { CleanOverview, categories, type Category, type CategoryRow } from './CleanOverview'
 import { Downloads } from './Downloads'
-import { inDownloads, type DownloadReport } from '../../shared/downloads'
+import type { DownloadReport } from '../../shared/downloads'
 import { downloadHint, smartReview, standardSummary, selectableLeftovers, type ReviewRequest } from '../utils/cleanup-review'
 import type { Inspection } from '../utils/inspector'
 import { collapseOverlappingEntries, selectedParent } from '../utils/deletion-selection'
@@ -21,13 +20,10 @@ import { DEFAULT_IDLE_DAYS, reviewProjects, type DependencyProject } from '../ut
 import { BuildCacheGroups } from './BuildCacheGroups'
 import type { ProtectionFor } from '../../shared/protection'
 import { selectableCacheGroups, type CacheReview } from '../utils/cache-groups'
-import { detectRuntimePlatform } from '../../shared/platform'
-import { requiresStorageReview } from '../../shared/storage-guide'
+import type { ChangeSelection, ScanSelection } from '../utils/clean-selection'
 
 export type CleanDraft = {
   downloads?: DownloadReport
-  automatic: Set<string>
-  scan: Set<string>
   leftovers: Set<string>
   suspicious: Set<string>
   idleDays: number
@@ -47,13 +43,13 @@ interface SmartCleanPanelProps {
   downloadsPartial: boolean
   devEntries: DiskEntry[]
   projectGroups: DependencyProject[]
-  allCleanable: Map<string, DiskEntry>
-  fullTree: ReadonlyMap<string, DiskEntry[]>
+  systemChildEntries: DiskEntry[]
+  selection: ScanSelection
+  onSelection: ChangeSelection
   suspiciousFindings: SuspiciousFinding[]
   securityAnalysis: ScanSummaryV1['securityAnalysis'] | null
   rootPath: string
   homeDir: string | null
-  autoSelectDevDependencies: boolean
   onInfo: (entry: DiskEntry) => void
   onRevealInFinder: (path: string) => void
   /**
@@ -205,6 +201,7 @@ const TreeItem = memo(function TreeItem({ node, inspectedPath, depth, selectedPa
   const targets = useMemo(() => node.children.flatMap(groupEntries), [node])
   const all = checked || (!node.entry && targets.length > 0 && targets.every(e => selectedPaths.has(e.path)))
   const targetCount = all ? targets.length : targets.reduce((n, e) => n + Number(selectedPaths.has(e.path)), 0)
+  const selectedKB = all ? node.totalKB : targets.reduce((kb, e) => kb + (selectedPaths.has(e.path) ? e.sizeKB : 0), 0)
   const partial = !all && targetCount > 0
   const toggle = () => {
     if (node.entry) onToggle(node.path)
@@ -268,10 +265,11 @@ const TreeItem = memo(function TreeItem({ node, inspectedPath, depth, selectedPa
               {node.label}
             </span>
             {!node.entry && <span className="text-[11px] text-zinc-400 shrink-0">{targetCount} of {targets.length} selected
+              {partial && ' · ' + formatSize(selectedKB)}
               {node.label === 'Trash' && targetCount > 0 && <span className="text-amber-300"> · Permanent</span>}</span>}
             {node.entry && <Info size={13} className="shrink-0 text-zinc-500" />}
           </span>
-          <span className="text-[10px] text-zinc-600 tabular-nums shrink-0">
+          <span className="text-[11px] text-zinc-400 tabular-nums shrink-0">
             {formatSize(node.totalKB)}
           </span>
         </button>
@@ -458,7 +456,9 @@ function SuspiciousRow({ item, checked, onToggle, onReveal, inspectedPath, onInf
 
 export function SmartCleanPanel({
   inspectedPath, onInspection, escapeEnabled,
-  allCleanable,
+  systemChildEntries,
+  selection,
+  onSelection: setSelectedScanPaths,
   cacheGroups: allCacheGroups,
   cacheDays,
   setCacheDays,
@@ -469,12 +469,10 @@ export function SmartCleanPanel({
   downloadsPartial,
   devEntries,
   projectGroups,
-  fullTree,
   suspiciousFindings,
   securityAnalysis,
   rootPath,
   homeDir,
-  autoSelectDevDependencies,
   onInfo,
   onRevealInFinder,
   onReview,
@@ -505,10 +503,7 @@ export function SmartCleanPanel({
 
   const [idleDays, setIdleDays] = useState(initialDraft?.idleDays ?? DEFAULT_IDLE_DAYS)
 
-  // SmartClean manages its own selection — completely independent of the treemap /
-  // Review panel. Items are sent to the Review panel only when the user clicks "Review".
-  const automatic = useRef(new Set(initialDraft?.automatic))
-  const [selectedScanPaths, setSelectedScanPaths] = useState(() => initialDraft?.scan ?? new Set<string>())
+  const { scan: selectedScanPaths, automatic } = selection
 
   const [report, setReport] = useState<DownloadReport | undefined>(initialDraft?.downloads)
   const [checking, setChecking] = useState(false)
@@ -553,16 +548,6 @@ export function SmartCleanPanel({
   }, [report, downloadEntries])
   const downloadOptions = useMemo(() => downloadRows.map(row => row.entry), [downloadRows])
 
-  // A cache selected in an earlier view can become unavailable when its app opens.
-  useEffect(() => {
-    setSelectedScanPaths(prev => {
-      if (!prev.size || !manual.some(i => i.blocked && prev.has(i.entry.path))) return prev
-      const next = new Set(prev)
-      for (const item of manual) if (item.blocked) next.delete(item.entry.path)
-      return next
-    })
-  }, [manual])
-
   // App leftovers
   const [foundLeftovers, setLeftovers] = useState<AppLeftover[]>([])
   const leftovers = useMemo(() => selectableLeftovers(foundLeftovers, overlapsReview, confirmedDeletedPaths),
@@ -582,11 +567,11 @@ export function SmartCleanPanel({
 
   const close = useCallback(() => {
     onClose({
-      downloads: report, automatic: automatic.current, scan: selectedScanPaths, idleDays,
+      downloads: report, idleDays,
       leftovers: leftoversLoading ? selectedLeftovers : new Set(chosenLeftovers.map(l => l.path)),
       suspicious: new Set(chosenFindings.map(f => f.path)),
     })
-  }, [onClose, report, selectedScanPaths, idleDays, leftoversLoading, selectedLeftovers, chosenLeftovers, chosenFindings])
+  }, [onClose, report, idleDays, leftoversLoading, selectedLeftovers, chosenLeftovers, chosenFindings])
 
   useEffect(() => {
     if (securityAnalysis === null) setSelectedSuspicious(new Set())
@@ -661,67 +646,15 @@ export function SmartCleanPanel({
   const selectedDevCount = useMemo(() => devEntries.reduce(
     (sum, e) => sum + Number(selectedScanPaths.has(e.path)), 0), [devEntries, selectedScanPaths])
 
-  // Only source-backed bytecode in a fully scanned, inactive project can
-  // honor the preselection preference. Installed dependencies stay opt-in.
-  const scanAutoSelectedRef = useRef(!!initialDraft)
-  useEffect(() => {
-    if (!isPremium || scanAutoSelectedRef.current || !homeDir) return
-    if (systemEntries.length === 0 && devEntries.length === 0) return // wait for data
-    scanAutoSelectedRef.current = true
-
-    const initial = new Set<string>()
-    const platform = detectRuntimePlatform()
-    for (const e of systemEntries) {
-      if (!inDownloads(e.path, homeDir, platform)) initial.add(e.path)
-    }
-    if (autoSelectDevDependencies && isPremium) {
-      for (const project of projects) for (const e of project.caches) {
-        if (!inDownloads(e.path, homeDir, platform)) initial.add(e.path)
-      }
-    }
-    automatic.current = new Set(initial)
-    setSelectedScanPaths(initial)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [systemEntries, devEntries, homeDir, autoSelectDevDependencies, projects, isPremium])
-
-  // Direct children of system cleanable dirs — individually selectable sub-items.
-  const { systemChildEntries, systemChildPaths } = useMemo(() => {
-    const extra: DiskEntry[] = []
-    const extraPaths = new Set<string>()
-    const expandableRoots = new Set<string>()
-    for (const entry of systemEntries) {
-      if (entry.isDir) expandableRoots.add(entry.path)
-    }
-    // Only expand eligible parents. Content-only protection also applies to
-    // personal folders, and does not make their contents cache suggestions.
-    for (const dirPath of expandableRoots) {
-      for (const child of fullTree.get(normalizeUiPath(dirPath)) ?? []) {
-        if (
-          !allCleanable.has(child.path) && !isDevDependency(child) &&
-          child.sizeKB > 0 &&
-          !confirmedDeletedPaths.has(child.path) &&
-          !isCriticalPath(child.path, homeDir) &&
-          !overlapsReview(child.path) &&
-          !requiresStorageReview(child.path, child.isDir, homeDir, detectRuntimePlatform()) &&
-          !isAppleMetadata(child)
-        ) {
-          extra.push(child)
-          extraPaths.add(child.path)
-        }
-      }
-    }
-    return { systemChildEntries: extra, systemChildPaths: extraPaths }
-  }, [systemEntries, fullTree, allCleanable, confirmedDeletedPaths, homeDir, overlapsReview])
-
   // System entries that aren't flagged by isCleanable() (e.g. individual logs)
   // must be included in selectablePaths so buildCleanableTree marks them as selectable.
   const systemSelectablePaths = useMemo(() => {
-    const paths = new Set<string>(systemChildPaths)
+    const paths = new Set(systemChildEntries.map(entry => entry.path))
     for (const e of systemEntries) {
       if (!isCleanable(e)) paths.add(e.path)
     }
     return paths
-  }, [systemEntries, systemChildPaths])
+  }, [systemEntries, systemChildEntries])
 
   // One tree per section — no shared ancestors that could merge the two groups.
   const systemTree = useMemo(
@@ -762,7 +695,6 @@ export function SmartCleanPanel({
   const allSuspiciousSelected = visibleSuspicious.length > 0 && chosenFindings.length === visibleSuspicious.length
 
   const toggleScanEntry = useCallback((p: string) => {
-    automatic.current.delete(p)
     setSelectedScanPaths(prev => {
       const next = new Set(prev)
       if (next.has(p)) next.delete(p)
@@ -770,10 +702,9 @@ export function SmartCleanPanel({
       for (const child of children.get(normalizeUiPath(p)) ?? []) next.delete(child)
       return next
     })
-  }, [children])
+  }, [children, setSelectedScanPaths])
 
   const toggleGroup = useCallback((items: DiskEntry[], select: boolean) => {
-    for (const item of items) if (!select || !selectedScanPaths.has(item.path)) automatic.current.delete(item.path)
     setSelectedScanPaths(prev => {
       const next = new Set(prev)
       for (const item of items) {
@@ -783,10 +714,9 @@ export function SmartCleanPanel({
       }
       return next
     })
-  }, [children, selectedScanPaths])
+  }, [children, setSelectedScanPaths])
 
   const setProjectSelection = useCallback((entries: DiskEntry[], select: boolean) => {
-    for (const entry of entries) if (!select) automatic.current.delete(entry.path)
     setSelectedScanPaths(prev => {
       const next = new Set(prev)
       for (const entry of entries) {
@@ -795,7 +725,7 @@ export function SmartCleanPanel({
       }
       return next
     })
-  }, [])
+  }, [setSelectedScanPaths])
 
   const toggleLeftover = useCallback((path: string) => {
     setSelectedLeftovers(prev => {
@@ -860,7 +790,7 @@ export function SmartCleanPanel({
     if (systemEntries.length) result.push({ id: 'standard', priority: 'suggested', amount: size(systemEntries),
       description: standardSummary(systemEntries, homeDir), selected: count(standard) })
     if (cacheGroups.length) result.push({ id: 'caches', priority: cacheGroups[0].priority, amount: size(cacheGroups),
-      description: plural(cacheGroups.length, 'group'), selected: count(selectableCaches) })
+      description: plural(cacheGroups.length, 'group') + ' across this scan', selected: count(selectableCaches) })
     if (projects.length) result.push({ id: 'projects', priority: projects[0].priority, amount: size(projects),
       description: plural(devEntries.length, 'folder'), selected: selectedDevCount })
     // Downloads can start a local check even before it has any results.
@@ -878,8 +808,7 @@ export function SmartCleanPanel({
     selectableCaches, projects, devEntries, selectedDevCount, leftovers, chosenLeftovers, isPremium, visibleSuspicious, chosenFindings, included])
 
   const clearAll = () => {
-    automatic.current.clear()
-    setSelectedScanPaths(new Set())
+    setSelectedScanPaths(() => new Set())
     setSelectedLeftovers(new Set())
     setSelectedSuspicious(new Set())
   }
@@ -992,7 +921,7 @@ export function SmartCleanPanel({
           </div>
           {reviewEntries.length > 0 && <button type="button" className="clear-all" onClick={clearAll}>Deselect all</button>}
           <button type="button" className="panel-action primary" disabled={!reviewEntries.length}
-            onClick={() => onReview(smartReview(reviewEntries, automatic.current, homeDir, projects, cacheGroups,
+            onClick={() => onReview(smartReview(reviewEntries, automatic, homeDir, projects, cacheGroups,
               chosenLeftovers, chosenFindings, report?.findings))}>Review <ArrowRight size={15} /></button>
         </div>
       </> : <button type="button" onClick={onUpgrade} className="panel-action primary">
