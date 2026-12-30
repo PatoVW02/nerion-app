@@ -128,11 +128,9 @@ export function MapCanvas({ entries, actions }: MapProps) {
       {activeBox && activeIndex >= controls && <div className="map-outline" style={{
         left: activeBox.x, top: activeBox.y, width: activeBox.w, height: activeBox.h,
       }} />}
+      {/* On resize, let CSS retry the closest side even if the old fallback still fits. */}
       {activeBox && active && (activeIndex >= controls || activeBox.w < 118 || activeBox.h < 68) &&
-        <div className="map-hint" aria-hidden="true" style={{
-          left: Math.max(0, Math.min(w - 204, activeBox.x + activeBox.w / 2 - 102)),
-          top: Math.max(0, Math.min(h - 76, activeBox.y >= 76 ? activeBox.y - 76 : activeBox.y + activeBox.h + 3)),
-        }}>
+        <div key={`${w}x${h}`} className="map-hint" aria-hidden="true">
           <bdi>{active.name}</bdi>
           <span>{formatSize(active.sizeKB)} · {share(active.sizeKB, total)}</span>
         </div>}

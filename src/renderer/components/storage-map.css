@@ -95,10 +95,15 @@
 .map-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
 .map-outline, .map-hint { position: absolute; z-index: 2; pointer-events: none; }
 .map-outline { box-shadow: inset 0 0 0 2px #dfedff; min-width: 2px; min-height: 2px; }
+/* Anchor to the visible tile edge so wrapping the name never changes the gap. */
+.map-tile[data-active=true], .map-outline { anchor-name: --map-item; }
 .map-hint {
-  width: min(204px, 100%); padding: 9px 11px; border-radius: 9px; background: #1b1e27;
+  position-anchor: --map-item; position-area: top; margin: 4px;
+  position-try-fallbacks: flip-block, right, left, --map-hint-inside;
+  width: min(204px, 100cqw - 8px); padding: 9px 11px; border-radius: 9px; background: #1b1e27;
   border: 1px solid #ffffff29; box-shadow: 0 3px 14px #0005; font-size: 12.5px; line-height: 16px;
 }
+@position-try --map-hint-inside { position-area: none; bottom: 0; justify-self: anchor-center; }
 .map-hint bdi { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; overflow: hidden; }
 .map-hint span { color: #c6d6ef; display: block; margin-top: 3px; font-size: 12px; }
 @container canvas (width < 450px) {
