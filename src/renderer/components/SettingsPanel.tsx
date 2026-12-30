@@ -643,40 +643,38 @@ export function SettingsPanel({ onClose, onDevDepsChange, onDeleteModeChange, qu
 
       {/* Tabs */}
       <div className="shrink-0 px-5 pt-4 pb-2.5">
-        <div className="w-full overflow-x-auto scrollbar-dark">
-          <div role="tablist" aria-label="Settings sections" className="flex items-center justify-center gap-1.5 min-w-max mx-auto">
-            {SETTINGS_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                role="tab"
-                aria-selected={activeTab === tab.id}
-                className={[
-                  'px-3 py-1.5 rounded-lg text-xs font-medium transition-colors inline-flex items-center gap-1.5',
+        <div role="tablist" aria-label="Settings sections" className="flex flex-wrap items-center justify-center gap-1.5">
+          {SETTINGS_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={[
+                'px-3 py-1.5 rounded-lg text-xs font-medium transition-colors inline-flex items-center gap-1.5',
+                activeTab === tab.id
+                  ? 'bg-blue-600 text-white'
+                  : 'text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.06]'
+              ].join(' ')}
+            >
+              {tab.label}
+              {tab.premium && (
+                <span className={[
+                  'px-1.5 py-0.5 rounded-full text-[9px] leading-none font-semibold tracking-wide',
                   activeTab === tab.id
-                    ? 'bg-blue-600 text-white'
-                    : 'text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.06]'
-                ].join(' ')}
-              >
-                {tab.label}
-                {tab.premium && (
-                  <span className={[
-                    'px-1.5 py-0.5 rounded-full text-[9px] leading-none font-semibold tracking-wide',
-                    activeTab === tab.id
-                      ? 'bg-white/20 text-white/90'
-                      : 'bg-violet-500/20 text-violet-300'
-                  ].join(' ')}>
-                    PRO
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
+                    ? 'bg-white/20 text-white/90'
+                    : 'bg-violet-500/20 text-violet-300'
+                ].join(' ')}>
+                  PRO
+                </span>
+              )}
+            </button>
+          ))}
         </div>
       </div>
 
       {/* Body */}
-  <div className="scrollbar-dark flex-1 overflow-y-auto px-5 pt-2 pb-6 flex flex-col gap-6 max-w-lg mx-auto w-full">
+      <div className="scrollbar-dark flex-1 overflow-y-auto px-5 pt-2 pb-6 flex flex-col gap-6 max-w-lg mx-auto w-full">
 
         {/* ── License ── */}
         {activeTab === 'general' && (

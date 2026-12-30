@@ -137,6 +137,12 @@ body,
   transition-duration: 0.01ms !important;
 }
 
+/* Keep scrollable content the same width when a vertical scrollbar appears.
+   Leave clipped labels and other overflow-hidden elements at full width. */
+:where(.scrollbar-dark, .overflow-y-auto, .overflow-auto, .scan-page, .scan-report) {
+  scrollbar-gutter: stable;
+}
+
 /* Hide scrollbar while keeping scroll functionality */
 .scrollbar-none {
   -ms-overflow-style: none;

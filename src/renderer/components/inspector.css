@@ -323,9 +323,3 @@ button.ai-summary { border-top: 1px solid var(--line); padding-top: 6px; }
 .auto-explanation strong { font-weight: 550; color: #ededf7; }
 .ai-answer summary { list-style: none; }
 .ai-answer summary span { margin-left: auto; font-size: 11px; }
-.ai-answer:not(:has(details[open])) > p {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-}
